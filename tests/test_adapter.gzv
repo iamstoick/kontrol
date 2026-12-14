@@ -1,0 +1,100 @@
+import "../lib/adapter.gzv";
+
+import "gzv.std/net.gzv";
+
+fn check(cond: bool, msg: string) -> Result<bool, string> {
+    if cond {
+        return Ok(true);
+    } else {
+        return Err(msg);
+    }
+}
+
+fn t_goldens() -> Result<bool, string> {
+    check(ad_enc_move(100, 200)? == [77, 0, 100, 0, 200], "move bytes")?;
+    check(ad_enc_rel(-5, 10)? == [82, 255, 251, 0, 10], "rel bytes")?;
+    check(ad_enc_button(1, 1)? == [66, 1, 1], "button bytes")?;
+    check(ad_enc_key(30, 0, 1)? == [75, 0, 30, 0, 0, 1], "key bytes")?;
+    check(ad_enc_wheel(0, -120)? == [87, 0, 0, 255, 136], "wheel bytes")?;
+    check(ad_frame([77, 0, 100])? == [0, 0, 0, 3, 77, 0, 100], "frame bytes")?;
+    check(ad_dec_hello([72, 0, 0, 0, 1])? == 1, "hello version")?;
+    return Ok(true);
+}
+
+fn t_decode() -> Result<bool, string> {
+    let mv: PlatEvent = ad_dec_event([77, 0, 100, 0, 200])?;
+    check(mv.kind == "mouse-move" && mv.x == 100 && mv.y == 200, "move fields")?;
+    let rel: PlatEvent = ad_dec_event([82, 255, 251, 0, 10])?;
+    check(rel.kind == "mouse-rel" && rel.x == -5 && rel.y == 10, "rel signed")?;
+    let dn: PlatEvent = ad_dec_event([66, 3, 1])?;
+    check(dn.kind == "button-down" && dn.button == 3, "button down")?;
+    let up: PlatEvent = ad_dec_event([66, 3, 0])?;
+    check(up.kind == "button-up" && up.button == 3, "button up")?;
+    let kd: PlatEvent = ad_dec_event([75, 0, 30, 0, 1, 1])?;
+    check(kd.kind == "key-down" && kd.key == 30 && kd.mask == 1, "key down")?;
+    let wh: PlatEvent = ad_dec_event([87, 0, 0, 255, 136])?;
+    check(wh.kind == "wheel" && wh.x == 0 && wh.y == -120, "wheel fields")?;
+    let bad: Result<PlatEvent, string> = ad_dec_event([90]);
+    let want_bad: Result<PlatEvent, string> = Err("unknown adapter kind");
+    check(bad == want_bad, "bad kind loud")?;
+    let short: Result<PlatEvent, string> = ad_dec_event([77, 0, 100]);
+    let want_short: Result<PlatEvent, string> = Err("bad adapter move length");
+    check(short == want_short, "truncated loud")?;
+    let errf: Result<PlatEvent, string> = ad_dec_event([69, 0, 0, 0, 4, 110, 111, 32, 120]);
+    let want_err: Result<PlatEvent, string> = Err("no x");
+    check(errf == want_err, "daemon error surfaces")?;
+    return Ok(true);
+}
+
+fn ad_srv_inner(listener: int) -> Result<string, string> {
+    let conn: int = net_accept(listener)?;
+    net_close(listener)?;
+    net_send_all(conn, ad_frame(ad_enc_move(7, 8)?)?)?;
+    net_close(conn)?;
+    return Ok("AD-OK");
+}
+
+fn ad_srv(listener: int, out: chan<Result<string, string>>) -> int {
+    out <- ad_srv_inner(listener);
+    return 0;
+}
+
+fn t_live() -> Result<bool, string> {
+    let done = chan<Result<string, string>>(1);
+    let listener: int = net_tcp_listen(24884)?;
+    spawn {
+        ad_srv(listener, done);
+    }
+    let c: int = net_tcp_connect("127.0.0.1", 24884)?;
+    let body: Array<int> = ad_read_frame(c)?;
+    net_close(c)?;
+    let ev: PlatEvent = ad_dec_event(body)?;
+    check(ev.kind == "mouse-move" && ev.x == 7 && ev.y == 8, "live frame")?;
+    println(<-done);
+    return Ok(true);
+}
+
+fn main() -> int {
+    let want: Result<bool, string> = Ok(true);
+    let mut failures: int = 0;
+    let r0: Result<bool, string> = t_goldens();
+    if r0 != want {
+        println(r0);
+        failures = failures + 1;
+    }
+    let r1: Result<bool, string> = t_decode();
+    if r1 != want {
+        println(r1);
+        failures = failures + 1;
+    }
+    let r2: Result<bool, string> = t_live();
+    if r2 != want {
+        println(r2);
+        failures = failures + 1;
+    }
+    if failures != 0 {
+        return 1;
+    }
+    println("adapter tests passed");
+    return 0;
+}

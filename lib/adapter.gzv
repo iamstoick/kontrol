@@ -1,0 +1,167 @@
+import "gzv.std/strings.gzv";
+
+import "gzv.std/bytes.gzv";
+
+import "gzv.std/net.gzv";
+
+import "protocol.gzv";
+
+import "platform.gzv";
+
+import "session.gzv";
+
+/// Toto side of the adapter frame protocol (see
+/// `host/adapter/PROTOCOL.md`). The daemon owns the OS; this module
+/// only frames, sends, receives, and decodes into `PlatEvent`s.
+fn ad_default_port() -> int {
+    return 24801;
+}
+
+fn ad_max_frame() -> int {
+    return 1048576;
+}
+
+fn ad_connect(host: string, port: int) -> Result<int, string> {
+    return net_tcp_connect(host, port);
+}
+
+fn ad_frame(payload: Array<int>) -> Result<Array<int>, string> {
+    let head: Array<int> = bytes_u32be_bytes(len(payload))?;
+    return Ok(bytes_concat(head, payload));
+}
+
+/// Read one frame body (exact length prefix, then exact bytes).
+fn ad_read_frame(conn: int) -> Result<Array<int>, string> {
+    let head: Array<int> = sess_recv_exact(conn, 4)?;
+    let want: int = bytes_u32be(head, 0);
+    if want < 1 || want > ad_max_frame() {
+        return Err("bad adapter frame length");
+    }
+    return sess_recv_exact(conn, want);
+}
+
+fn ad_send_frame(conn: int, body: Array<int>) -> Result<int, string> {
+    return net_send_all(conn, ad_frame(body)?);
+}
+
+fn ad_enc_move(x: int, y: int) -> Result<Array<int>, string> {
+    let code: Array<int> = proto_ascii_bytes("M")?;
+    return Ok(bytes_concat(code, bytes_concat(proto_put_u16(x)?, proto_put_u16(y)?)));
+}
+
+fn ad_enc_rel(dx: int, dy: int) -> Result<Array<int>, string> {
+    let code: Array<int> = proto_ascii_bytes("R")?;
+    return Ok(bytes_concat(code, bytes_concat(proto_put_i16(dx)?, proto_put_i16(dy)?)));
+}
+
+fn ad_enc_button(button: int, down: int) -> Result<Array<int>, string> {
+    if down != 0 && down != 1 {
+        return Err("button flag must be 0 or 1");
+    }
+    let code: Array<int> = proto_ascii_bytes("B")?;
+    return Ok(bytes_concat(code, bytes_concat(proto_put_u8(button)?, proto_put_u8(down)?)));
+}
+
+fn ad_enc_key(code: int, mask: int, down: int) -> Result<Array<int>, string> {
+    if down != 0 && down != 1 {
+        return Err("key flag must be 0 or 1");
+    }
+    let kind: Array<int> = proto_ascii_bytes("K")?;
+    let b0: Array<int> = bytes_concat(proto_put_u16(code)?, proto_put_u16(mask)?);
+    let body: Array<int> = bytes_concat(kind, bytes_concat(b0, proto_put_u8(down)?));
+    return Ok(body);
+}
+
+fn ad_enc_wheel(dx: int, dy: int) -> Result<Array<int>, string> {
+    let code: Array<int> = proto_ascii_bytes("W")?;
+    return Ok(bytes_concat(code, bytes_concat(proto_put_i16(dx)?, proto_put_i16(dy)?)));
+}
+
+fn ad_dec_hello(body: Array<int>) -> Result<int, string> {
+    if len(body) != 5 {
+        return Err("bad adapter hello length");
+    }
+    let kind: string = proto_ascii_string(bytes_slice(body, 0, 1))?;
+    if kind != "H" {
+        return Err("not an adapter hello");
+    }
+    let ver: int = bytes_u32be(body, 1);
+    if ver != 1 {
+        return Err("bad adapter version");
+    }
+    return Ok(ver);
+}
+
+/// Decode one capture frame into a `PlatEvent`. `H` and `E` are
+/// session-level, not input: they are loud errors here.
+fn ad_dec_event(body: Array<int>) -> Result<PlatEvent, string> {
+    if len(body) < 1 {
+        return Err("empty adapter frame");
+    }
+    let kind: string = proto_ascii_string(bytes_slice(body, 0, 1))?;
+    if kind == "M" {
+        if len(body) != 5 {
+            return Err("bad adapter move length");
+        }
+        let ev: PlatEvent = PlatEvent { kind: "mouse-move", key: 0, mask: 0, button: 0, x: bytes_u16be(body, 1), y: bytes_u16be(body, 3), text: "" };
+        return Ok(ev);
+    }
+    if kind == "R" {
+        if len(body) != 5 {
+            return Err("bad adapter rel length");
+        }
+        let ev: PlatEvent = PlatEvent { kind: "mouse-rel", key: 0, mask: 0, button: 0, x: proto_get_i16(body, 1), y: proto_get_i16(body, 3), text: "" };
+        return Ok(ev);
+    }
+    if kind == "B" {
+        if len(body) != 3 {
+            return Err("bad adapter button length");
+        }
+        let mut kind2: string = "button-up";
+        if body[2] == 1 {
+            kind2 = "button-down";
+        } else {
+        }
+        if body[2] != 0 && body[2] != 1 {
+            return Err("bad adapter button flag");
+        }
+        let ev: PlatEvent = PlatEvent { kind: kind2, key: 0, mask: 0, button: body[1], x: 0, y: 0, text: "" };
+        return Ok(ev);
+    }
+    if kind == "K" {
+        if len(body) != 6 {
+            return Err("bad adapter key length");
+        }
+        let mut kind2: string = "key-up";
+        if body[5] == 1 {
+            kind2 = "key-down";
+        } else {
+        }
+        if body[5] != 0 && body[5] != 1 {
+            return Err("bad adapter key flag");
+        }
+        let ev: PlatEvent = PlatEvent { kind: kind2, key: bytes_u16be(body, 1), mask: bytes_u16be(body, 3), button: 0, x: 0, y: 0, text: "" };
+        return Ok(ev);
+    }
+    if kind == "W" {
+        if len(body) != 5 {
+            return Err("bad adapter wheel length");
+        }
+        let ev: PlatEvent = PlatEvent { kind: "wheel", key: 0, mask: 0, button: 0, x: proto_get_i16(body, 1), y: proto_get_i16(body, 3), text: "" };
+        return Ok(ev);
+    }
+    if kind == "H" {
+        return Err("adapter hello is not input");
+    }
+    if kind == "E" {
+        if len(body) < 5 {
+            return Err("bad adapter error length");
+        }
+        let dlen: int = bytes_u32be(body, 1);
+        if 5 + dlen != len(body) {
+            return Err("bad adapter error data");
+        }
+        return Err(proto_ascii_string(bytes_slice(body, 5, len(body)))?);
+    }
+    return Err("unknown adapter kind");
+}
