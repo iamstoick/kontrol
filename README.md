@@ -131,6 +131,92 @@ platform adapters: ...
 
 Exit code is `0` only when every check passes.
 
+## Configuring the server and the client
+
+The server owns one screen map that names every machine; each
+client only needs to know its own screen name plus the server's
+host and port. The bundled demo hardcodes `toto-server` /
+`toto-client` on loopback — replace those with your own names (and
+a reachable host instead of `127.0.0.1`) to run for real.
+
+### Server: the screen map
+
+Write a `barrier.conf` (one statement per line, `#` starts a
+comment, names are case-sensitive and contain no spaces):
+
+```text
+# which machines take part
+screen office-pc
+screen laptop
+
+# moving off the right edge of office-pc reaches laptop (and back)
+link office-pc right laptop
+link laptop left office-pc
+
+# laptop also answers to this name
+alias portable laptop
+
+# options are 4-letter Barrier ids with decimal values
+option SSWT 5
+option CLPS 1
+```
+
+Load and validate it in Toto — unknown link targets, duplicate
+screens, and bad lines are loud `Err`s, never silent defaults:
+
+```gzv
+let cfg: CfgConfig = cfg_parse(read_file("barrier.conf"))?;
+```
+
+Hand the map, plus this machine's own screen name, to the session
+layer. It listens (loopback-only in pure Toto; see the porting
+notes), runs the greeting handshake, and rejects strangers itself:
+unknown names get `EUNK`, wrong major versions get `EICV`, then the
+connection closes:
+
+```gzv
+let listener: int = net_tcp_listen(24800)?;
+let acc: SessAccepted = sess_server_handshake(listener, "office-pc", cfg)?;
+// acc.peer is the validated client name; acc.conn carries the packets.
+```
+
+Route input with `sess_route(cfg, active, dir)` and keep one
+sequence counter per entry (`CINN`); periodic `CALV` both ways is
+the keepalive, `sess_keepalive_due` / `sess_keepalive_dead` track it.
+
+Useful options (`option <CODE> <value>`):
+
+| Code | Meaning |
+| ---- | ------- |
+| `CLPS` | clipboard sharing on (`1`) / off (`0`) |
+| `SSVR` | screensaver sync on (`1`) / off (`0`) |
+| `SSWT` | screen-switch delay |
+| `SSCM` / `SSCS` | switch corners mask / corner size |
+| `SSTT` | double-tap to switch |
+| `SSNS` / `SSNC` / `SSNA` | require Shift / Control / Alt held to switch |
+| `MDLT` | relative (vs absolute) mouse moves |
+| `HART` | heartbeat interval |
+| `HDCL` / `HDNL` / `HDSL` | half-duplex Caps / Num / Scroll Lock |
+
+### Client: name plus server address
+
+A client needs no map — just its screen name (which must equal a
+server screen or one of its aliases) and where the server listens:
+
+```gzv
+let c: SessConn = sess_client_handshake("192.168.1.10", 24800, "laptop")?;
+// c.conn carries the packets; c.major/c.minor are the agreed version.
+```
+
+After the handshake the client reports its geometry when asked
+(`QINF` → answer with a `DINF` built by `proto_enc_info`), then
+receives `CINN`/`DMDN`/`DKDN`/… input packets and `DSOP` option
+lists, and sends clipboard `DCLP` chunks and its own `CALV`
+replies. Encoding and reassembly helpers live in
+`lib/protocol.gzv` and `lib/clipboard.gzv`; see the API sketch
+below. Real key/mouse injection stays behind the
+`lib/platform.gzv` adapter seam.
+
 ## API sketch
 
 ```gzv
