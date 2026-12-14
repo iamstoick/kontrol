@@ -99,9 +99,10 @@ No extra system libraries are needed on Windows. Note the
 limitation below: sockets and TLS are unix-only in Toto's runtime,
 so only part of this project runs there.
 
-### 2. Run this project (from the repo root)
+### 2. Get this project and run it (from the repo root)
 
 ```sh
+git clone https://github.com/iamstoick/kontrol.git && cd kontrol
 toto test        # 4 suites: protocol, clipboard, config, session
 toto run main.gzv  # self-check, then a live server+client exchange
 toto lint main.gzv tests/test_protocol.gzv tests/test_clipboard.gzv \
