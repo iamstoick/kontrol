@@ -1,23 +1,23 @@
-# barrier-toto — Barrier (KVM switch) ported to Toto
+# kontrol — keyboard and mouse sharing, rewritten in Toto
 
-Barrier shares one keyboard and mouse across many machines: move the
+Kontrol shares one keyboard and mouse across many machines: move the
 pointer off the edge of the screen and the next machine takes over.
-This project re-implements Barrier's portable core in
-[Toto](https://github.com/iamstoick/toto) (`.gzv` sources): the 1.6
-wire protocol, the server screen/link/alias/option configuration, the
+It is a rewrite in [Toto](https://github.com/iamstoick/toto)
+(`.gzv` sources) of the abandoned Barrier 1.6 core: the wire
+protocol, the server screen/link/alias/option configuration, the
 server/client session handshake and packet flow, and clipboard/file
-streaming. Platform input capture/injection and the Qt GUI stay behind
-a small documented adapter seam (`lib/platform.gzv`).
+streaming. Platform input capture/injection stays behind a small
+documented adapter seam (`lib/platform.gzv`).
 
-Original: <https://github.com/debauchee/barrier> (GPL-2.0, fork of
-Synergy 1.9). This port keeps the protocol behavior; see
+Lineage: <https://github.com/debauchee/barrier> (GPL-2.0, fork of
+Synergy 1.9). Kontrol keeps the protocol behavior; see
 **Porting notes** below for the deliberate deviations.
 
 ## Layout
 
 | Path | Contents |
 | ---- | -------- |
-| `toto.toml` | project manifest (`barrier-toto` 1.6.0, entry `main.gzv`) |
+| `toto.toml` | project manifest (`kontrol` 1.6.0, entry `main.gzv`) |
 | `main.gzv` | loopback demo: self-check + live 127.0.0.1:24800 handshake |
 | `lib/protocol.gzv` | greeting handshake, packet framing, all 1.6 message codecs |
 | `lib/clipboard.gzv` | clipboard grab/streaming, file transfer, drag info |
@@ -142,7 +142,7 @@ a reachable host instead of `127.0.0.1`) to run for real.
 
 ### Server: the screen map
 
-Write a `barrier.conf` (one statement per line, `#` starts a
+Write a `kontrol.conf` (one statement per line, `#` starts a
 comment, names are case-sensitive and contain no spaces):
 
 ```text
@@ -157,7 +157,7 @@ link laptop left office-pc
 # laptop also answers to this name
 alias portable laptop
 
-# options are 4-letter Barrier ids with decimal values
+# options are 4-letter option ids with decimal values
 option SSWT 5
 option CLPS 1
 ```
@@ -166,7 +166,7 @@ Load and validate it in Toto — unknown link targets, duplicate
 screens, and bad lines are loud `Err`s, never silent defaults:
 
 ```gzv
-let cfg: CfgConfig = cfg_parse(read_file("barrier.conf"))?;
+let cfg: CfgConfig = cfg_parse(read_file("kontrol.conf"))?;
 ```
 
 Hand the map, plus this machine's own screen name, to the session
@@ -229,7 +229,7 @@ let payload: Array<int> = proto_enc_mouse_move("DMMV", 100, 200)?;
 sess_send_packet(conn, payload)?;
 
 // grow a server config and route leaving the current screen right:
-let cfg: CfgConfig = cfg_parse(read_file("barrier.conf"))?;
+let cfg: CfgConfig = cfg_parse(read_file("kontrol.conf"))?;
 let next: string = sess_route(cfg, active, "right");
 ```
 

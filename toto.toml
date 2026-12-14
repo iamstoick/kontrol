@@ -1,4 +1,4 @@
 [project]
-name = "barrier-toto"
+name = "kontrol"
 version = "1.6.0"
 entry = "main.gzv"

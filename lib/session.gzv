@@ -12,7 +12,7 @@ struct SessAccepted { conn: int, peer: string, major: int, minor: int }
 
 struct SessConn { conn: int, major: int, minor: int }
 
-/// Major versions must match (Barrier negotiates the minor down).
+/// Major versions must match (the minor negotiates down).
 fn sess_check_version(major: int) -> Result<int, string> {
     if major == proto_major() {
         return Ok(major);
