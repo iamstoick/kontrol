@@ -26,13 +26,36 @@ Synergy 1.9). This port keeps the protocol behavior; see
 | `lib/platform.gzv` | platform adapter seam + null adapter |
 | `tests/` | one `toto test` program per library module |
 
-## Prerequisites
+## Running
 
-- A Toto toolchain build (`toto run/test/lint/fmt`). The stock build
-  links the system `libpq`/`libmysqlclient` SONAMEs even when no
-  program uses the DB modules; if your distro lacks the `-dev`
-  packages, extract the two runtime debs and put them on the link
-  and load paths (no root needed):
+### 1. Build the Toto toolchain (once per machine)
+
+All three OSes start the same way: install Rust via
+[rustup](https://rustup.rs) (`rust-toolchain.toml` in the Toto
+checkout pins version 1.100.0, so rustup selects it automatically),
+then build from a Toto checkout:
+
+```sh
+git clone https://github.com/iamstoick/toto.git && cd toto
+cargo build -p toto-cli
+```
+
+The binary lands at `target/debug/toto`; put it on your `PATH` or
+call it by full path. What differs per OS is the system libraries
+the binary links against (Toto's CI is Linux x86_64; macOS/ARM64
+probes run alongside and Windows is informational only upstream).
+
+**Linux** (Debian/Ubuntu) needs the database and directory client
+libraries:
+
+```sh
+sudo apt install libpq-dev libsqlite3-dev default-libmysqlclient-dev libldap2-dev ldap-utils
+cargo build -p toto-cli
+```
+
+Without root, download and extract just the two runtime debs this
+project's build actually misses, then point the linker and loader
+at them (verified on Ubuntu 26.04):
 
 ```sh
 mkdir -p /tmp/dblibs/lib && cd /tmp/dblibs
@@ -46,9 +69,37 @@ export RUSTFLAGS="-L /tmp/dblibs/lib" LD_LIBRARY_PATH="/tmp/dblibs/lib"
 cargo build -p toto-cli   # from a toto checkout
 ```
 
-## Usage
+Keep `LD_LIBRARY_PATH=/tmp/dblibs/lib` set whenever you run the
+`toto` binary built this way.
 
-From the project root (with `LD_LIBRARY_PATH` set as above):
+**macOS** needs only the Xcode command-line tools (system LibreSSL
+plus sqlite3, which is all the Toto binary links against here —
+the Postgres/MySQL/LDAP native modules are Linux-only upstream):
+
+```sh
+xcode-select --install
+git clone https://github.com/iamstoick/toto.git && cd toto
+cargo build -p toto-cli
+```
+
+If the build cannot find the system crypto, a Homebrew OpenSSL 3
+(`brew install openssl@3`) is picked up as fallback by Toto's
+build script.
+
+**Windows** needs Rust plus the MSVC linker (Visual Studio Build
+Tools with "Desktop development with C++"), then the same build
+from a Developer Command Prompt or PowerShell:
+
+```powershell
+git clone https://github.com/iamstoick/toto.git; cd toto
+cargo build -p toto-cli
+```
+
+No extra system libraries are needed on Windows. Note the
+limitation below: sockets and TLS are unix-only in Toto's runtime,
+so only part of this project runs there.
+
+### 2. Run this project (from the repo root)
 
 ```sh
 toto test        # 4 suites: protocol, clipboard, config, session
@@ -57,6 +108,14 @@ toto lint main.gzv tests/test_protocol.gzv tests/test_clipboard.gzv \
   tests/test_config.gzv tests/test_session.gzv
 toto fmt main.gzv lib/*.gzv tests/*.gzv
 ```
+
+Expected results per OS:
+
+| Command | Linux | macOS | Windows |
+| ------- | ----- | ----- | ------- |
+| `toto test` | 4 passed, 0 failed | 4 passed, 0 failed | protocol, clipboard, config pass; session fails at check time (`E0301`: the socket FFI names are unix-only upstream) |
+| `toto run main.gzv` | loopback demo on 127.0.0.1:24800 | loopback demo on 127.0.0.1:24800 | not supported (same unix-only net runtime) |
+| `toto lint` / `toto fmt` | clean | clean | clean |
 
 `toto run` prints (exact first lines):
 
