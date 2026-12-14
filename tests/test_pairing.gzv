@@ -11,6 +11,8 @@ fn check(cond: bool, msg: string) -> Result<bool, string> {
 fn t_fingerprint() -> Result<bool, string> {
     let want_fp: string = "f66aa9d1b8eef0925b24598678af74b0476c05431a6b2651a667850662019a3d";
     check(pair_fingerprint("toto-client")? == want_fp, "sha256 golden")?;
+    let want_cert: string = "1f265fce0e417f194240dd9e2a53a425b3dcfa7ff44bcb69be01b9575559bfdf";
+    check(pair_cert_fp("PEM-DUMMY")? == want_cert, "cert fp golden")?;
     return Ok(true);
 }
 

@@ -94,6 +94,15 @@ fn pair_dec_confirm(payload: Array<int>) -> Result<PairConfirm, string> {
     return Ok(PairConfirm { accept: accept, fp: fp });
 }
 
+/// Fingerprint of a TLS certificate (PEM text): binds pairing to
+/// the actual credential instead of just the screen name. Compare
+/// out of band before trusting.
+fn pair_cert_fp(pem: string) -> Result<string, string> {
+    let raw: Array<int> = proto_ascii_bytes(pem)?;
+    let digest: Array<int> = crypto_sha256(raw)?;
+    return Ok(bytes_hex_encode(digest));
+}
+
 /// The human ceremony: compare the fingerprint shown on the peer's
 /// screen with the one received. Match confirms, mismatch is loud.
 fn pair_verify(st: PairState, shown: string) -> Result<PairState, string> {

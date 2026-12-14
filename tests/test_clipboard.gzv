@@ -108,6 +108,17 @@ fn t_utf8() -> Result<bool, string> {
     return Ok(true);
 }
 
+fn t_gzip() -> Result<bool, string> {
+    let abc: Array<int> = [97, 98, 99];
+    let zipped: Array<int> = clip_compress(abc)?;
+    check(len(zipped) != 0, "compress emits bytes")?;
+    check(clip_decompress(zipped)? == abc, "gzip round-trip")?;
+    let bad: Result<Array<int>, string> = clip_decompress(abc);
+    let want: Result<Array<int>, string> = Err("decompress: invalid gzip data");
+    check(bad == want, "corrupt gzip loud")?;
+    return Ok(true);
+}
+
 fn main() -> int {
     let want: Result<bool, string> = Ok(true);
     let mut failures: int = 0;
@@ -134,6 +145,11 @@ fn main() -> int {
     let r4: Result<bool, string> = t_utf8();
     if r4 != want {
         println(r4);
+        failures = failures + 1;
+    }
+    let r5: Result<bool, string> = t_gzip();
+    if r5 != want {
+        println(r5);
         failures = failures + 1;
     }
     if failures != 0 {

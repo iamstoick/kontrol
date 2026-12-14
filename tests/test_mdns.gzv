@@ -1,0 +1,96 @@
+import "../lib/mdns.gzv";
+
+import "gzv.std/net.gzv";
+
+fn check(cond: bool, msg: string) -> Result<bool, string> {
+    if cond {
+        return Ok(true);
+    } else {
+        return Err(msg);
+    }
+}
+
+fn t_query() -> Result<bool, string> {
+    let golden: Array<int> = [18, 52, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 8, 95, 107, 111, 110, 116, 114, 111, 108, 4, 95, 116, 99, 112, 5, 108, 111, 99, 97, 108, 0, 0, 12, 0, 1];
+    check(mdns_enc_query("_kontrol._tcp.local", 4660)? == golden, "query bytes")?;
+    return Ok(true);
+}
+
+fn t_parse() -> Result<bool, string> {
+    let resp: Array<int> = [18, 52, 132, 0, 0, 1, 0, 1, 0, 0, 0, 2, 8, 95, 107, 111, 110, 116, 114, 111, 108, 4, 95, 116, 99, 112, 5, 108, 111, 99, 97, 108, 0, 0, 12, 0, 1, 192, 12, 0, 12, 0, 1, 0, 0, 0, 120, 0, 9, 6, 108, 97, 112, 116, 111, 112, 192, 12, 192, 49, 0, 33, 0, 1, 0, 0, 0, 120, 0, 8, 0, 0, 0, 0, 96, 224, 192, 49, 192, 49, 0, 1, 0, 1, 0, 0, 0, 120, 0, 4, 192, 168, 1, 10];
+    let rrs: Array<MdnsRR> = mdns_parse(resp)?;
+    check(len(rrs) == 3, "three records")?;
+    check(rrs[0].rtype == 12, "ptr type")?;
+    check(rrs[0].name == "_kontrol._tcp.local", "ptr owner")?;
+    check(rrs[0].target == "laptop._kontrol._tcp.local", "ptr target")?;
+    check(rrs[0].ttl == 120, "ptr ttl")?;
+    check(rrs[1].rtype == 33 && rrs[1].port == 24800, "srv port")?;
+    check(rrs[1].target == "laptop._kontrol._tcp.local", "srv target")?;
+    check(rrs[2].rtype == 1 && rrs[2].addr == "192.168.1.10", "a record")?;
+    let short: Array<int> = [18, 52];
+    let got_short: Result<Array<MdnsRR>, string> = mdns_parse(short);
+    let want_short: Result<Array<MdnsRR>, string> = Err("dns packet too short");
+    check(got_short == want_short, "short loud")?;
+    let query: Array<int> = mdns_enc_query("_kontrol._tcp.local", 4660)?;
+    let got_q: Result<Array<MdnsRR>, string> = mdns_parse(query);
+    let want_q: Result<Array<MdnsRR>, string> = Err("not a dns response");
+    check(got_q == want_q, "query-as-response loud")?;
+    return Ok(true);
+}
+
+fn mdns_echo_inner(sock: int, resp: Array<int>) -> Result<string, string> {
+    let q: UdpPacket = net_udp_recv_from(sock, 1500)?;
+    net_udp_send_to(sock, resp, q.host, q.port)?;
+    return Ok("MDNS-ECHO-OK");
+}
+
+fn mdns_echo(sock: int, resp: Array<int>, out: chan<Result<string, string>>) -> int {
+    out <- mdns_echo_inner(sock, resp);
+    return 0;
+}
+
+fn t_live() -> Result<bool, string> {
+    let resp: Array<int> = [18, 52, 132, 0, 0, 1, 0, 1, 0, 0, 0, 2, 8, 95, 107, 111, 110, 116, 114, 111, 108, 4, 95, 116, 99, 112, 5, 108, 111, 99, 97, 108, 0, 0, 12, 0, 1, 192, 12, 0, 12, 0, 1, 0, 0, 0, 120, 0, 9, 6, 108, 97, 112, 116, 111, 112, 192, 12, 192, 49, 0, 33, 0, 1, 0, 0, 0, 120, 0, 8, 0, 0, 0, 0, 96, 224, 192, 49, 192, 49, 0, 1, 0, 1, 0, 0, 0, 120, 0, 4, 192, 168, 1, 10];
+    let done = chan<Result<string, string>>(1);
+    let sock_b: int = net_udp_bind(24902)?;
+    spawn {
+        mdns_echo(sock_b, resp, done);
+    }
+    let sock_a: int = net_udp_bind(24901)?;
+    let q: Array<int> = mdns_enc_query("_kontrol._tcp.local", 4660)?;
+    net_udp_send_to(sock_a, q, "127.0.0.1", 24902)?;
+    let rrs: Array<MdnsRR> = mdns_recv_reply(sock_a, 1500)?;
+    net_close(sock_a)?;
+    net_close(sock_b)?;
+    check(len(rrs) == 3, "live three records")?;
+    check(rrs[0].target == "laptop._kontrol._tcp.local", "live ptr")?;
+    check(rrs[1].port == 24800, "live srv port")?;
+    check(rrs[2].addr == "192.168.1.10", "live a record")?;
+    println(<-done);
+    return Ok(true);
+}
+
+fn main() -> int {
+    let want: Result<bool, string> = Ok(true);
+    let mut failures: int = 0;
+    let r0: Result<bool, string> = t_query();
+    if r0 != want {
+        println(r0);
+        failures = failures + 1;
+    }
+    let r1: Result<bool, string> = t_parse();
+    if r1 != want {
+        println(r1);
+        failures = failures + 1;
+    }
+    let r2: Result<bool, string> = t_live();
+    if r2 != want {
+        println(r2);
+        failures = failures + 1;
+    }
+    if failures != 0 {
+        return 1;
+    }
+    println("mdns tests passed");
+    return 0;
+}

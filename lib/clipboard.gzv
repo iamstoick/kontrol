@@ -2,6 +2,8 @@ import "gzv.std/strings.gzv";
 
 import "gzv.std/bytes.gzv";
 
+import "gzv.std/compress.gzv";
+
 import "protocol.gzv";
 
 struct ClipMsg { id: int, seq: int, mark: int, data: Array<int> }
@@ -107,6 +109,17 @@ fn clip_dec_data(payload: Array<int>) -> Result<ClipMsg, string> {
 /// Raw data chunk bytes to ASCII text (loud `Err` past ASCII).
 fn clip_text(msg: ClipMsg) -> Result<string, string> {
     return proto_ascii_string(msg.data);
+}
+
+/// Opt-in gzip for file/clipboard payloads (pure Toto via
+/// `gzv.std/compress`); wrap `DCLP`/`DFTR` data chunks when they
+/// compress well. Corrupt input is a loud decompress error.
+fn clip_compress(data: Array<int>) -> Result<Array<int>, string> {
+    return gzip_compress(data);
+}
+
+fn clip_decompress(data: Array<int>) -> Result<Array<int>, string> {
+    return gzip_decompress(data);
 }
 
 /// Strict UTF-8 validation of clipboard/file bytes: multibyte text
