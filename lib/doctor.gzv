@@ -1,0 +1,139 @@
+import "gzv.std/strings.gzv";
+
+import "gzv.std/collections.gzv";
+
+import "config.gzv";
+
+/// Human-readable diagnostics over a parsed screen map. `cfg_parse`
+/// already rejects hard errors (unknown targets, duplicates); this
+/// module reports the soft problems: one-sided links, isolated or
+/// unreachable screens, and option ids Kontrol does not know.
+fn doc_known_option(id: string) -> bool {
+    let known: Array<string> = ["HDCL", "HDNL", "HDSL", "MMFS", "MMFC", "MMFA", "MMFG", "MMFM", "MMFR", "HART", "SSCM", "SSCS", "SSWT", "SSTT", "SSNS", "SSNC", "SSNA", "SSVR", "XTXU", "SFOC", "MDLT", "_KFW", "CLPS"];
+    for k in known {
+        if k == id {
+            return true;
+        } else {
+        }
+    }
+    return false;
+}
+
+fn doc_opposite(dir: string) -> string {
+    if dir == "left" {
+        return "right";
+    }
+    if dir == "right" {
+        return "left";
+    }
+    if dir == "up" {
+        return "down";
+    }
+    return "up";
+}
+
+fn doc_dirs_of(cfg: CfgConfig, name: string) -> Array<string> {
+    let left: string = cfg_neighbor(cfg, name, "left");
+    let right: string = cfg_neighbor(cfg, name, "right");
+    let up: string = cfg_neighbor(cfg, name, "up");
+    let down: string = cfg_neighbor(cfg, name, "down");
+    return [left, right, up, down];
+}
+
+fn doc_link_count(cfg: CfgConfig) -> int {
+    let mut n: int = 0;
+    for s in cfg.screens {
+        if s.nb.left != "" {
+            n = n + 1;
+        } else {
+        }
+        if s.nb.right != "" {
+            n = n + 1;
+        } else {
+        }
+        if s.nb.up != "" {
+            n = n + 1;
+        } else {
+        }
+        if s.nb.down != "" {
+            n = n + 1;
+        } else {
+        }
+    }
+    return n;
+}
+
+fn doc_summary(cfg: CfgConfig) -> string {
+    return "screens: " + to_string(len(cfg.screens)) + ", links: " + to_string(doc_link_count(cfg)) + ", aliases: " + to_string(len(cfg.aliases)) + ", options: " + to_string(len(cfg.options));
+}
+
+fn doc_check(cfg: CfgConfig) -> Array<string> {
+    let mut out: Array<string> = [];
+    if len(cfg.screens) == 0 {
+        push(out, "error: no screens configured");
+        return out;
+    }
+    for o in cfg.options {
+        if !doc_known_option(o.id) {
+            push(out, "warning: unknown option " + o.id);
+        } else {
+        }
+    }
+    for s in cfg.screens {
+        let dirs: Array<string> = ["left", "right", "up", "down"];
+        let targets: Array<string> = doc_dirs_of(cfg, s.name);
+        for i in 0 .. 4 {
+            let t: string = targets[i];
+            if t != "" && cfg_neighbor(cfg, t, doc_opposite(dirs[i])) != s.name {
+                push(out, "warning: one-sided link " + s.name + " " + dirs[i] + " " + t);
+            } else {
+            }
+        }
+    }
+    for s in cfg.screens {
+        let targets: Array<string> = doc_dirs_of(cfg, s.name);
+        let mut linked: bool = false;
+        for t in targets {
+            if t != "" {
+                linked = true;
+            } else {
+            }
+        }
+        if !linked {
+            let mut inbound: bool = false;
+            for o in cfg.screens {
+                let ot: Array<string> = doc_dirs_of(cfg, o.name);
+                for t in ot {
+                    if t == s.name {
+                        inbound = true;
+                    } else {
+                    }
+                }
+            }
+            if !inbound {
+                push(out, "warning: isolated screen " + s.name);
+            } else {
+            }
+        } else {
+        }
+    }
+    let mut seen: Array<string> = [cfg.screens[0].name];
+    let mut i: int = 0;
+    while i < len(seen) {
+        let targets: Array<string> = doc_dirs_of(cfg, seen[i]);
+        for t in targets {
+            if t != "" && !contains_string(seen, t) {
+                push(seen, t);
+            } else {
+            }
+        }
+        i = i + 1;
+    }
+    for s in cfg.screens {
+        if !contains_string(seen, s.name) {
+            push(out, "warning: unreachable screen " + s.name);
+        } else {
+        }
+    }
+    return out;
+}

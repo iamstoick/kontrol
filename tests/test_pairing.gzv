@@ -1,0 +1,71 @@
+import "../lib/pairing.gzv";
+
+fn check(cond: bool, msg: string) -> Result<bool, string> {
+    if cond {
+        return Ok(true);
+    } else {
+        return Err(msg);
+    }
+}
+
+fn t_fingerprint() -> Result<bool, string> {
+    let want_fp: string = "f66aa9d1b8eef0925b24598678af74b0476c05431a6b2651a667850662019a3d";
+    check(pair_fingerprint("toto-client")? == want_fp, "sha256 golden")?;
+    return Ok(true);
+}
+
+fn t_offer_flow() -> Result<bool, string> {
+    let fp: string = pair_fingerprint("toto-client")?;
+    let step: PairStep = pair_offer("office-pc", fp)?;
+    check(step.st.state == "offered", "offered state")?;
+    let got: PairOffer = pair_dec_offer(step.msg)?;
+    check(got.fp == fp, "offer round-trip")?;
+    let verified: PairState = pair_verify(step.st, fp)?;
+    check(verified.state == "confirmed", "verify ok")?;
+    let bad: Result<PairState, string> = pair_verify(step.st, "00");
+    let want_bad: Result<PairState, string> = Err("fingerprint mismatch");
+    check(bad == want_bad, "mismatch loud")?;
+    return Ok(true);
+}
+
+fn t_answer_flow() -> Result<bool, string> {
+    let fp: string = pair_fingerprint("toto-client")?;
+    let step: PairStep = pair_offer("office-pc", fp)?;
+    let yes: PairStep = pair_accept(step.st)?;
+    check(yes.st.state == "accepted", "accepted state")?;
+    let back: PairConfirm = pair_dec_confirm(yes.msg)?;
+    check(back.accept && back.fp == fp, "accept round-trip")?;
+    let no: PairStep = pair_reject(step.st)?;
+    check(no.st.state == "rejected", "rejected state")?;
+    let noback: PairConfirm = pair_dec_confirm(no.msg)?;
+    check(!noback.accept && noback.fp == fp, "reject round-trip")?;
+    let early: Result<PairStep, string> = pair_accept(no.st);
+    let want_early: Result<PairStep, string> = Err("pairing not offered");
+    check(early == want_early, "double answer loud")?;
+    return Ok(true);
+}
+
+fn main() -> int {
+    let want: Result<bool, string> = Ok(true);
+    let mut failures: int = 0;
+    let r0: Result<bool, string> = t_fingerprint();
+    if r0 != want {
+        println(r0);
+        failures = failures + 1;
+    }
+    let r1: Result<bool, string> = t_offer_flow();
+    if r1 != want {
+        println(r1);
+        failures = failures + 1;
+    }
+    let r2: Result<bool, string> = t_answer_flow();
+    if r2 != want {
+        println(r2);
+        failures = failures + 1;
+    }
+    if failures != 0 {
+        return 1;
+    }
+    println("pairing tests passed");
+    return 0;
+}

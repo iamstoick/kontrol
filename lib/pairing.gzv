@@ -1,0 +1,107 @@
+import "gzv.std/strings.gzv";
+
+import "gzv.std/bytes.gzv";
+
+import "gzv.std/crypto.gzv";
+
+import "protocol.gzv";
+
+struct PairState { peer: string, fp: string, state: string }
+
+struct PairStep { msg: Array<int>, st: PairState }
+
+struct PairOffer { fp: string }
+
+struct PairConfirm { accept: bool, fp: string }
+
+/// Screen fingerprint: hex SHA-256 of the ASCII screen name.
+/// Exchange fingerprints out of band, then confirm before trusting.
+fn pair_fingerprint(name: string) -> Result<string, string> {
+    let raw: Array<int> = proto_ascii_bytes(name)?;
+    let digest: Array<int> = crypto_sha256(raw)?;
+    return Ok(bytes_hex_encode(digest));
+}
+
+/// Offer pairing to `peer`: sends `PAIR` plus our fingerprint.
+fn pair_offer(peer: string, fp: string) -> Result<PairStep, string> {
+    if len(peer) == 0 {
+        return Err("empty pairing peer");
+    }
+    if len(fp) == 0 {
+        return Err("empty fingerprint");
+    }
+    let raw: Array<int> = proto_ascii_bytes(fp)?;
+    let msg: Array<int> = proto_msg("PAIR", bytes_concat(proto_put_u32(len(raw))?, raw))?;
+    let st: PairState = PairState { peer: peer, fp: fp, state: "offered" };
+    return Ok(PairStep { msg: msg, st: st });
+}
+
+fn pair_dec_offer(payload: Array<int>) -> Result<PairOffer, string> {
+    let body: Array<int> = proto_expect(payload, "PAIR")?;
+    if len(body) < 4 {
+        return Err("bad PAIR length");
+    }
+    let dlen: int = bytes_u32be(body, 0);
+    if 4 + dlen != len(body) {
+        return Err("bad PAIR data length");
+    }
+    let fp: string = proto_ascii_string(bytes_slice(body, 4, len(body)))?;
+    return Ok(PairOffer { fp: fp });
+}
+
+/// Accept (`PAIR` answered): sends `PCFM` with 1 plus our fingerprint.
+fn pair_accept(st: PairState) -> Result<PairStep, string> {
+    return pair_answer(st, true);
+}
+
+/// Reject: sends `PCFM` with 0 plus our fingerprint.
+fn pair_reject(st: PairState) -> Result<PairStep, string> {
+    return pair_answer(st, false);
+}
+
+fn pair_answer(st: PairState, accept: bool) -> Result<PairStep, string> {
+    if st.state != "offered" {
+        return Err("pairing not offered");
+    }
+    let mut flag: int = 0;
+    if accept {
+        flag = 1;
+    }
+    let raw: Array<int> = proto_ascii_bytes(st.fp)?;
+    let b0: Array<int> = bytes_concat(proto_put_u8(flag)?, proto_put_u32(len(raw))?);
+    let msg: Array<int> = proto_msg("PCFM", bytes_concat(b0, raw))?;
+    let mut next: string = "rejected";
+    if accept {
+        next = "accepted";
+    }
+    return Ok(PairStep { msg: msg, st: PairState { peer: st.peer, fp: st.fp, state: next } });
+}
+
+fn pair_dec_confirm(payload: Array<int>) -> Result<PairConfirm, string> {
+    let body: Array<int> = proto_expect(payload, "PCFM")?;
+    if len(body) < 5 {
+        return Err("bad PCFM length");
+    }
+    let accept: bool = body[0] == 1;
+    if body[0] != 0 && body[0] != 1 {
+        return Err("bad PCFM flag");
+    }
+    let dlen: int = bytes_u32be(body, 1);
+    if 5 + dlen != len(body) {
+        return Err("bad PCFM data length");
+    }
+    let fp: string = proto_ascii_string(bytes_slice(body, 5, len(body)))?;
+    return Ok(PairConfirm { accept: accept, fp: fp });
+}
+
+/// The human ceremony: compare the fingerprint shown on the peer's
+/// screen with the one received. Match confirms, mismatch is loud.
+fn pair_verify(st: PairState, shown: string) -> Result<PairState, string> {
+    if st.state != "offered" && st.state != "accepted" {
+        return Err("nothing to verify");
+    }
+    if shown != st.fp {
+        return Err("fingerprint mismatch");
+    }
+    return Ok(PairState { peer: st.peer, fp: st.fp, state: "confirmed" });
+}

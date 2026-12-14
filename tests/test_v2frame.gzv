@@ -1,0 +1,63 @@
+import "../lib/v2frame.gzv";
+
+fn check(cond: bool, msg: string) -> Result<bool, string> {
+    if cond {
+        return Ok(true);
+    } else {
+        return Err(msg);
+    }
+}
+
+fn t_golden() -> Result<bool, string> {
+    let hibytes: Array<int> = [104, 105];
+    let golden: Array<int> = [75, 50, 0, 2, 0, 0, 0, 0, 0, 2, 121, 119, 59, 238, 104, 105];
+    check(p2_frame(hibytes, 0)? == golden, "v2 golden")?;
+    check(p2_unframe(golden)? == hibytes, "v2 round-trip")?;
+    return Ok(true);
+}
+
+fn t_tamper() -> Result<bool, string> {
+    let hibytes: Array<int> = [104, 105];
+    let pkt: Array<int> = p2_frame(hibytes, 1)?;
+    let mut bad: Array<int> = [];
+    for b in pkt {
+        push(bad, b);
+    }
+    bad[14] = 106;
+    let got: Result<Array<int>, string> = p2_unframe(bad);
+    let want: Result<Array<int>, string> = Err("v2 checksum mismatch");
+    check(got == want, "tamper loud")?;
+    let short: Array<int> = [75, 50, 0];
+    let got_short: Result<Array<int>, string> = p2_unframe(short);
+    let want_short: Result<Array<int>, string> = Err("v2 packet too short");
+    check(got_short == want_short, "short loud")?;
+    let mut wrongver: Array<int> = [];
+    for b in pkt {
+        push(wrongver, b);
+    }
+    wrongver[3] = 1;
+    let got_ver: Result<Array<int>, string> = p2_unframe(wrongver);
+    let want_ver: Result<Array<int>, string> = Err("bad v2 version");
+    check(got_ver == want_ver, "version loud")?;
+    return Ok(true);
+}
+
+fn main() -> int {
+    let want: Result<bool, string> = Ok(true);
+    let mut failures: int = 0;
+    let r0: Result<bool, string> = t_golden();
+    if r0 != want {
+        println(r0);
+        failures = failures + 1;
+    }
+    let r1: Result<bool, string> = t_tamper();
+    if r1 != want {
+        println(r1);
+        failures = failures + 1;
+    }
+    if failures != 0 {
+        return 1;
+    }
+    println("v2frame tests passed");
+    return 0;
+}

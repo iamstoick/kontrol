@@ -22,8 +22,13 @@ Synergy 1.9). Kontrol keeps the protocol behavior; see
 | `lib/protocol.gzv` | greeting handshake, packet framing, all 1.6 message codecs |
 | `lib/clipboard.gzv` | clipboard grab/streaming, file transfer, drag info |
 | `lib/config.gzv` | screens, links, aliases, options, text-format parsing |
-| `lib/session.gzv` | handshake, framed send/recv, routing, keepalive, TLS twins |
+| `lib/session.gzv` | handshake, framed send/recv, routing, keepalive, TLS twins, reconnect policy |
+| `lib/pairing.gzv` | first-connect pairing: fingerprints, `PAIR`/`PCFM`, verification |
+| `lib/v2frame.gzv` | opt-in v2 envelope: magic, version, flags, length, FNV-1 checksum |
+| `lib/doctor.gzv` | `kontrol.conf` diagnostics: one-sided/isolated/unreachable screens, unknown options |
 | `lib/platform.gzv` | platform adapter seam + null adapter |
+| `checkconf.gzv` | `toto run checkconf.gzv` validates `kontrol.conf` in the directory |
+| `kontrol.conf` | sample two-screen map matching the demo |
 | `tests/` | one `toto test` program per library module |
 
 ## Running
@@ -103,7 +108,7 @@ so only part of this project runs there.
 
 ```sh
 git clone https://github.com/iamstoick/kontrol.git && cd kontrol
-toto test        # 4 suites: protocol, clipboard, config, session
+toto test        # 7 suites: protocol, clipboard, config, session, pairing, v2frame, doctor
 toto run main.gzv  # self-check, then a live server+client exchange
 toto lint main.gzv tests/test_protocol.gzv tests/test_clipboard.gzv \
   tests/test_config.gzv tests/test_session.gzv
@@ -114,7 +119,7 @@ Expected results per OS:
 
 | Command | Linux | macOS | Windows |
 | ------- | ----- | ----- | ------- |
-| `toto test` | 4 passed, 0 failed | 4 passed, 0 failed | protocol, clipboard, config pass; session fails at check time (`E0301`: the socket FFI names are unix-only upstream) |
+| `toto test` | 7 passed, 0 failed | 7 passed, 0 failed | protocol, clipboard, config, doctor, v2frame pass; session and pairing fail at check time (`E0301`: socket, TLS, and crypto FFI names are unix-only upstream) |
 | `toto run main.gzv` | loopback demo on 127.0.0.1:24800 | loopback demo on 127.0.0.1:24800 | not supported (same unix-only net runtime) |
 | `toto lint` / `toto fmt` | clean | clean | clean |
 
@@ -217,6 +222,53 @@ replies. Encoding and reassembly helpers live in
 `lib/protocol.gzv` and `lib/clipboard.gzv`; see the API sketch
 below. Real key/mouse injection stays behind the
 `lib/platform.gzv` adapter seam.
+
+## Security
+
+Barrier trusted the LAN; Kontrol does not. The demo speaks
+plaintext, which is a loopback-only convenience — deployments use
+these two layers:
+
+- **Pair first.** `pair_fingerprint(name)` is the hex SHA-256 of
+  the screen name. Exchange fingerprints out of band, confirm the
+  peer's with `pair_verify`, and run the `PAIR`/`PCFM` handshake
+  (`pair_offer` / `pair_accept`, or `pair_reject`). Keep the
+  confirmed list in a file you manage — Toto has no keyring, so
+  the trust store is deliberately host-side.
+- **TLS always.** `sess_server_handshake_tls` /
+  `sess_client_handshake_tls` run the identical greeting over an
+  upgraded socket (PEM certificate plus key on the server, the CA
+  on the client). The plaintext `sess_*_handshake` twins exist
+  for the demo and for tests, not for deployment.
+
+## Reliability
+
+- **Reconnect.** `sess_backoff_ms(attempt)` gives 500 ms doubling
+  to a 30 s cap (add jitter at the call site);
+  `sess_should_retry(attempt, max)` gates the attempts.
+- **Keepalive.** `CALV` both ways on every connection;
+  `sess_keepalive_due` / `sess_keepalive_dead` track it.
+- **Checksums.** `lib/v2frame.gzv` offers an opt-in envelope —
+  `K2` magic, version, capability flags, length, FNV-1 checksum —
+  for clipboard and file payloads on lossy links. v1 framing
+  stays the default for interop.
+- **UTF-8.** `clip_check_utf8` strictly validates clipboard and
+  file bytes (overlongs, surrogates, and codepoints past U+10FFFF
+  are loud errors); multibyte text travels as validated bytes.
+
+## Host adapters (what pure Toto cannot do)
+
+- **Wayland input.** Global capture/injection is forbidden by
+  design; it needs the InputCapture portal plus compositor-side
+  pieces — a host daemon implementing the `PlatEvent`/`PlatCaps`
+  contract in `lib/platform.gzv`. X11 (`XTEST`), Win32
+  (`SendInput`), and macOS (`CGEvent`) are the established shims
+  for the same seam.
+- **Discovery.** mDNS needs multicast sockets, which
+  `gzv.std/net` does not expose; use static server addresses (as
+  in the client example above) or a host-side helper until it does.
+- **Interface.** There is no widget toolkit; `kontrol.conf` plus
+  `toto run checkconf.gzv` is the operator surface.
 
 ## API sketch
 

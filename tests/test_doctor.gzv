@@ -1,0 +1,77 @@
+import "../lib/doctor.gzv";
+
+fn check(cond: bool, msg: string) -> Result<bool, string> {
+    if cond {
+        return Ok(true);
+    } else {
+        return Err(msg);
+    }
+}
+
+fn clean_cfg() -> Result<CfgConfig, string> {
+    let c0: CfgConfig = cfg_empty();
+    let c1: CfgConfig = cfg_add_screen(c0, "a")?;
+    let c2: CfgConfig = cfg_add_screen(c1, "b")?;
+    let c3: CfgConfig = cfg_set_link(c2, "a", "right", "b")?;
+    let c4: CfgConfig = cfg_set_link(c3, "b", "left", "a")?;
+    return cfg_set_option(c4, "CLPS", 1);
+}
+
+fn t_clean() -> Result<bool, string> {
+    let cfg: CfgConfig = clean_cfg()?;
+    check(len(doc_check(cfg)) == 0, "clean map has no warnings")?;
+    check(doc_summary(cfg) == "screens: 2, links: 2, aliases: 0, options: 1", "summary exact")?;
+    return Ok(true);
+}
+
+fn t_onesided() -> Result<bool, string> {
+    let c0: CfgConfig = cfg_empty();
+    let c1: CfgConfig = cfg_add_screen(c0, "a")?;
+    let c2: CfgConfig = cfg_add_screen(c1, "b")?;
+    let cfg: CfgConfig = cfg_set_link(c2, "a", "right", "b")?;
+    let w: Array<string> = doc_check(cfg);
+    check(len(w) == 1, "one warning")?;
+    check(w[0] == "warning: one-sided link a right b", "one-sided text")?;
+    return Ok(true);
+}
+
+fn t_strange() -> Result<bool, string> {
+    let c0: CfgConfig = cfg_empty();
+    let c1: CfgConfig = cfg_add_screen(c0, "a")?;
+    let c2: CfgConfig = cfg_add_screen(c1, "b")?;
+    let c3: CfgConfig = cfg_add_screen(c2, "c")?;
+    let c4: CfgConfig = cfg_set_link(c3, "a", "right", "b")?;
+    let c5: CfgConfig = cfg_set_link(c4, "b", "left", "a")?;
+    let cfg: CfgConfig = cfg_set_option(c5, "ZZZZ", 1)?;
+    let w: Array<string> = doc_check(cfg);
+    check(len(w) == 3, "three warnings")?;
+    check(w[0] == "warning: unknown option ZZZZ", "unknown option text")?;
+    check(w[1] == "warning: isolated screen c", "isolated text")?;
+    check(w[2] == "warning: unreachable screen c", "unreachable text")?;
+    return Ok(true);
+}
+
+fn main() -> int {
+    let want: Result<bool, string> = Ok(true);
+    let mut failures: int = 0;
+    let r0: Result<bool, string> = t_clean();
+    if r0 != want {
+        println(r0);
+        failures = failures + 1;
+    }
+    let r1: Result<bool, string> = t_onesided();
+    if r1 != want {
+        println(r1);
+        failures = failures + 1;
+    }
+    let r2: Result<bool, string> = t_strange();
+    if r2 != want {
+        println(r2);
+        failures = failures + 1;
+    }
+    if failures != 0 {
+        return 1;
+    }
+    println("doctor tests passed");
+    return 0;
+}

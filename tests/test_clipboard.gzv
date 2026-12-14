@@ -82,6 +82,32 @@ fn t_file_drag() -> Result<bool, string> {
     return Ok(true);
 }
 
+fn t_utf8() -> Result<bool, string> {
+    let empty: Array<int> = [];
+    check(clip_check_utf8(empty)? == 0, "empty valid")?;
+    check(clip_check_utf8([104, 105])? == 2, "ascii valid")?;
+    check(clip_check_utf8([195, 169])? == 2, "two-byte valid")?;
+    check(clip_check_utf8([226, 130, 172])? == 3, "three-byte valid")?;
+    check(clip_check_utf8([240, 157, 132, 158])? == 4, "four-byte valid")?;
+    check(clip_check_utf8([244, 143, 191, 191])? == 4, "max codepoint valid")?;
+    let bad1: Result<int, string> = clip_check_utf8([128]);
+    let want1: Result<int, string> = Err("bad utf-8 at index 0");
+    check(bad1 == want1, "lone continuation loud")?;
+    let bad2: Result<int, string> = clip_check_utf8([192, 175]);
+    let want2: Result<int, string> = Err("bad utf-8 at index 0");
+    check(bad2 == want2, "overlong loud")?;
+    let bad3: Result<int, string> = clip_check_utf8([226, 130]);
+    let want3: Result<int, string> = Err("bad utf-8 at index 0");
+    check(bad3 == want3, "truncated loud")?;
+    let bad4: Result<int, string> = clip_check_utf8([237, 160, 128]);
+    let want4: Result<int, string> = Err("bad utf-8 at index 0");
+    check(bad4 == want4, "surrogate loud")?;
+    let bad5: Result<int, string> = clip_check_utf8([244, 144, 128, 128]);
+    let want5: Result<int, string> = Err("bad utf-8 at index 0");
+    check(bad5 == want5, "past-max loud")?;
+    return Ok(true);
+}
+
 fn main() -> int {
     let want: Result<bool, string> = Ok(true);
     let mut failures: int = 0;
@@ -103,6 +129,11 @@ fn main() -> int {
     let r3: Result<bool, string> = t_file_drag();
     if r3 != want {
         println(r3);
+        failures = failures + 1;
+    }
+    let r4: Result<bool, string> = t_utf8();
+    if r4 != want {
+        println(r4);
         failures = failures + 1;
     }
     if failures != 0 {

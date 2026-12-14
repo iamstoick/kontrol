@@ -65,6 +65,20 @@ fn t_keepalive() -> Result<bool, string> {
     return Ok(true);
 }
 
+fn t_reconnect() -> Result<bool, string> {
+    check(sess_backoff_ms(0) == 500, "first retry 500ms")?;
+    check(sess_backoff_ms(1) == 1000, "second retry 1s")?;
+    check(sess_backoff_ms(2) == 2000, "third retry 2s")?;
+    check(sess_backoff_ms(6) == 30000, "capped at 30s")?;
+    check(sess_backoff_ms(20) == 30000, "stays capped")?;
+    check(sess_backoff_ms(-1) == 500, "negative attempt clamped")?;
+    check(sess_should_retry(0, 3), "attempt 0 of 3")?;
+    check(sess_should_retry(2, 3), "attempt 2 of 3")?;
+    check(!sess_should_retry(3, 3), "attempt 3 of 3 done")?;
+    check(!sess_should_retry(0, 0), "zero max never retries")?;
+    return Ok(true);
+}
+
 fn main() -> int {
     let want: Result<bool, string> = Ok(true);
     let mut failures: int = 0;
@@ -86,6 +100,11 @@ fn main() -> int {
     let r3: Result<bool, string> = t_keepalive();
     if r3 != want {
         println(r3);
+        failures = failures + 1;
+    }
+    let r4: Result<bool, string> = t_reconnect();
+    if r4 != want {
+        println(r4);
         failures = failures + 1;
     }
     if failures != 0 {

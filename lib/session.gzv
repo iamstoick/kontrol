@@ -94,6 +94,75 @@ fn sess_client_handshake(host: string, port: int, name: string) -> Result<SessCo
     return Ok(SessConn { conn: conn, major: hello.major, minor: hello.minor });
 }
 
+/// Same handshake, but the socket is upgraded to TLS first (needs
+/// a PEM certificate plus key on the server, the CA on the client).
+/// Deployments should prefer these twins: plaintext is the demo path.
+fn sess_server_handshake_tls(listener: int, name: string, cfg: CfgConfig, cert: string, key: string) -> Result<SessAccepted, string> {
+    let plain: int = net_accept(listener)?;
+    net_close(listener)?;
+    let conn: int = sess_tls_server(plain, cert, key)?;
+    let greeting: Array<int> = proto_hello_encode(proto_major(), proto_minor())?;
+    tls_send_all(conn, greeting)?;
+    let fixed: Array<int> = sess_tls_recv_exact(conn, 11)?;
+    let probe: ProtoHello = proto_hello_decode(fixed)?;
+    sess_check_version(probe.major)?;
+    let nlen_raw: Array<int> = sess_tls_recv_exact(conn, 4)?;
+    let nlen: int = bytes_u32be(nlen_raw, 0);
+    if 15 + nlen > proto_max_hello() {
+        tls_close(conn)?;
+        return Err("hello-back exceeds max length");
+    }
+    let name_raw: Array<int> = sess_tls_recv_exact(conn, nlen)?;
+    let back: ProtoHelloBack = proto_hello_back_decode(bytes_concat(fixed, bytes_concat(nlen_raw, name_raw)))?;
+    sess_check_version(back.major)?;
+    if cfg_canonical(cfg, back.name) == "" {
+        tls_send_all(conn, proto_frame(proto_basic("EUNK")?)?)?;
+        tls_close(conn)?;
+        return Err("unknown screen: " + back.name);
+    }
+    return Ok(SessAccepted { conn: conn, peer: back.name, major: back.major, minor: back.minor });
+}
+
+fn sess_client_handshake_tls(host: string, port: int, name: string, ca: string) -> Result<SessConn, string> {
+    let plain: int = net_tcp_connect(host, port)?;
+    let conn: int = sess_tls_client(plain, ca)?;
+    let fixed: Array<int> = sess_tls_recv_exact(conn, 11)?;
+    let hello: ProtoHello = proto_hello_decode(fixed)?;
+    sess_check_version(hello.major)?;
+    let back: Array<int> = proto_hello_back_encode(hello.major, hello.minor, name)?;
+    tls_send_all(conn, back)?;
+    return Ok(SessConn { conn: conn, major: hello.major, minor: hello.minor });
+}
+
+/// Reconnect delay for attempt N (0-based): 500ms doubling to a
+/// 30s cap. Pure and deterministic; the deployer adds jitter.
+fn sess_backoff_ms(attempt: int) -> int {
+    let mut d: int = 500;
+    let mut i: int = 0;
+    while i < attempt {
+        d = d * 2;
+        if d >= 30000 {
+            return 30000;
+        } else {
+        }
+        i = i + 1;
+    }
+    if d > 30000 {
+        return 30000;
+    } else {
+    }
+    return d;
+}
+
+/// True while more attempts remain (`max` total attempts).
+fn sess_should_retry(attempt: int, max: int) -> bool {
+    if attempt < 0 || max < 1 {
+        return false;
+    } else {
+    }
+    return attempt < max;
+}
+
 /// Route input leaving `current` toward `dir` (`""` keeps the screen).
 fn sess_route(cfg: CfgConfig, current: string, dir: string) -> string {
     let next: string = cfg_neighbor(cfg, current, dir);

@@ -1,0 +1,63 @@
+import "gzv.std/strings.gzv";
+
+import "gzv.std/bytes.gzv";
+
+import "protocol.gzv";
+
+/// Kontrol v2 envelope: `K2` magic, u16 version (2), u16 capability
+/// flags, u32 length, u32 FNV-1 checksum, then the payload. v1
+/// framing only checks lengths; v2 also catches corruption, which is
+/// what file transfer and clipboard streaming need on lossy links.
+/// Bit 0 of flags advertises checksum enforcement; other bits are
+/// reserved and must be zero when sent.
+fn p2_version() -> int {
+    return 2;
+}
+
+/// FNV-1 (multiply-then-add, no XOR — Toto has no bit operators)
+/// reduced mod 2^32 after every step, so i64 never overflows.
+fn p2_checksum(data: Array<int>) -> int {
+    let mut h: int = 2166136261;
+    for b in data {
+        h = h * 16777619 + b;
+        h = h - h / 4294967296 * 4294967296;
+    }
+    return h;
+}
+
+fn p2_frame(payload: Array<int>, flags: int) -> Result<Array<int>, string> {
+    if flags < 0 || flags > 65535 {
+        return Err("v2 flags out of range");
+    }
+    let magic: Array<int> = proto_ascii_bytes("K2")?;
+    let head: Array<int> = bytes_concat(magic, proto_put_u16(p2_version())?);
+    let head2: Array<int> = bytes_concat(head, proto_put_u16(flags)?);
+    let head3: Array<int> = bytes_concat(head2, proto_put_u32(len(payload))?);
+    let head4: Array<int> = bytes_concat(head3, proto_put_u32(p2_checksum(payload))?);
+    return Ok(bytes_concat(head4, payload));
+}
+
+fn p2_unframe(packet: Array<int>) -> Result<Array<int>, string> {
+    if len(packet) < 14 {
+        return Err("v2 packet too short");
+    }
+    let magic: Array<int> = [75, 50];
+    for i in 0 .. 2 {
+        if packet[i] != magic[i] {
+            return Err("bad v2 magic");
+        } else {
+        }
+    }
+    if bytes_u16be(packet, 2) != p2_version() {
+        return Err("bad v2 version");
+    }
+    let want: int = bytes_u32be(packet, 6);
+    if 14 + want != len(packet) {
+        return Err("v2 length mismatch");
+    }
+    let body: Array<int> = bytes_slice(packet, 14, len(packet));
+    if bytes_u32be(packet, 10) != p2_checksum(body) {
+        return Err("v2 checksum mismatch");
+    }
+    return Ok(body);
+}
