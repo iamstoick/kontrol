@@ -1,0 +1,107 @@
+import "../lib/clipboard.gzv";
+
+fn check(cond: bool, msg: string) -> Result<bool, string> {
+    if cond {
+        return Ok(true);
+    } else {
+        return Err(msg);
+    }
+}
+
+fn t_grab() -> Result<bool, string> {
+    let g: ClipMsg = clip_dec_grab(clip_enc_grab(0, 9)?)?;
+    check(g.id == 0 && g.seq == 9, "grab fields")?;
+    let bad: Result<Array<int>, string> = clip_enc_grab(7, 9);
+    let want_bad: Result<Array<int>, string> = Err("bad clipboard id: 7");
+    check(bad == want_bad, "bad grab id loud")?;
+    return Ok(true);
+}
+
+fn st_as_msg(st: ClipState) -> ClipMsg {
+    return ClipMsg { id: st.id, seq: st.seq, mark: 3, data: st.buf };
+}
+
+fn t_clip_flow() -> Result<bool, string> {
+    let s0: ClipMsg = clip_dec_data(clip_enc_start(0, 7, 2)?)?;
+    check(s0.mark == 1, "start mark")?;
+    let mut st: ClipState = clip_begin(s0.id, s0.seq);
+    st = clip_feed(st, s0)?;
+    check(!st.done, "not done after start")?;
+    let hibytes: Array<int> = proto_ascii_bytes("hi")?;
+    let s1: ClipMsg = clip_dec_data(clip_enc_chunk(0, 7, hibytes)?)?;
+    st = clip_feed(st, s1)?;
+    check(!st.done, "not done after chunk")?;
+    let s2: ClipMsg = clip_dec_data(clip_enc_end(0, 7)?)?;
+    st = clip_feed(st, s2)?;
+    check(st.done, "done after end")?;
+    check(clip_text(st_as_msg(st))? == "hi", "reassembled text")?;
+    return Ok(true);
+}
+
+fn t_clip_errors() -> Result<bool, string> {
+    let hibytes: Array<int> = proto_ascii_bytes("hi")?;
+    let early: ClipMsg = clip_dec_data(clip_enc_chunk(0, 7, hibytes)?)?;
+    let bad: Result<ClipState, string> = clip_feed(clip_begin(0, 7), early);
+    let want_bad: Result<ClipState, string> = Err("clipboard chunk before start");
+    check(bad == want_bad, "chunk before start loud")?;
+    let mut st: ClipState = clip_begin(0, 7);
+    let s0: ClipMsg = clip_dec_data(clip_enc_start(0, 7, 5)?)?;
+    st = clip_feed(st, s0)?;
+    st = clip_feed(st, early)?;
+    let fin: ClipMsg = clip_dec_data(clip_enc_end(0, 7)?)?;
+    let over: Result<ClipState, string> = clip_feed(st, fin);
+    let want_over: Result<ClipState, string> = Err("clipboard size mismatch on end");
+    check(over == want_over, "size mismatch loud")?;
+    let wired: Array<int> = [68, 67, 76, 80, 0, 0, 0, 0, 7, 2, 200];
+    let nonascii: ClipMsg = clip_dec_data(wired)?;
+    let got_text: Result<string, string> = clip_text(nonascii);
+    let want_text: Result<string, string> = Err("non-ASCII byte in protocol payload");
+    check(got_text == want_text, "non-ASCII text loud")?;
+    return Ok(true);
+}
+
+fn t_file_drag() -> Result<bool, string> {
+    let mut fst: FileState = file_begin();
+    let f0: FileMsg = clip_dec_file(clip_enc_file_start(3)?)?;
+    fst = file_feed(fst, f0)?;
+    let abc: Array<int> = [97, 98, 99];
+    let f1: FileMsg = clip_dec_file(clip_enc_file(clip_mark_chunk(), abc)?)?;
+    fst = file_feed(fst, f1)?;
+    let empty: Array<int> = [];
+    let f2: FileMsg = clip_dec_file(clip_enc_file(clip_mark_end(), empty)?)?;
+    fst = file_feed(fst, f2)?;
+    check(fst.done && fst.buf == abc, "file flow")?;
+    let d: DragMsg = clip_dec_drag(clip_enc_drag(2, "a/b")?)?;
+    check(d.count == 2 && d.paths == "a/b", "drag round-trip")?;
+    return Ok(true);
+}
+
+fn main() -> int {
+    let want: Result<bool, string> = Ok(true);
+    let mut failures: int = 0;
+    let r0: Result<bool, string> = t_grab();
+    if r0 != want {
+        println(r0);
+        failures = failures + 1;
+    }
+    let r1: Result<bool, string> = t_clip_flow();
+    if r1 != want {
+        println(r1);
+        failures = failures + 1;
+    }
+    let r2: Result<bool, string> = t_clip_errors();
+    if r2 != want {
+        println(r2);
+        failures = failures + 1;
+    }
+    let r3: Result<bool, string> = t_file_drag();
+    if r3 != want {
+        println(r3);
+        failures = failures + 1;
+    }
+    if failures != 0 {
+        return 1;
+    }
+    println("clipboard tests passed");
+    return 0;
+}

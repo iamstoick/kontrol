@@ -1,0 +1,134 @@
+import "../lib/protocol.gzv";
+
+fn check(cond: bool, msg: string) -> Result<bool, string> {
+    if cond {
+        return Ok(true);
+    } else {
+        return Err(msg);
+    }
+}
+
+fn t_hello() -> Result<bool, string> {
+    let golden: Array<int> = [66, 97, 114, 114, 105, 101, 114, 0, 1, 0, 6];
+    check(proto_hello_encode(1, 6)? == golden, "hello bytes")?;
+    let h: ProtoHello = proto_hello_decode(golden)?;
+    check(h.major == 1 && h.minor == 6, "hello fields")?;
+    let back: Array<int> = proto_hello_back_encode(1, 6, "toto-client")?;
+    let hb: ProtoHelloBack = proto_hello_back_decode(back)?;
+    check(hb.name == "toto-client" && hb.major == 1 && hb.minor == 6, "hello-back fields")?;
+    return Ok(true);
+}
+
+fn t_framing() -> Result<bool, string> {
+    let golden: Array<int> = [0, 0, 0, 4, 67, 78, 79, 80];
+    check(proto_frame(proto_basic("CNOP")?)? == golden, "CNOP frame")?;
+    check(proto_unframe(golden)? == [67, 78, 79, 80], "CNOP unframe")?;
+    check(proto_msg_code([67, 78, 79, 80])? == "CNOP", "code read")?;
+    return Ok(true);
+}
+
+fn t_enter() -> Result<bool, string> {
+    let golden: Array<int> = [67, 73, 78, 78, 0, 100, 0, 200, 0, 0, 0, 7, 0, 0];
+    check(proto_enc_enter(100, 200, 7, 0)? == golden, "CINN bytes")?;
+    let ev: EnterEv = proto_dec_enter(golden)?;
+    check(ev.x == 100 && ev.y == 200 && ev.seq == 7 && ev.mask == 0, "CINN fields")?;
+    return Ok(true);
+}
+
+fn t_key() -> Result<bool, string> {
+    let golden: Array<int> = [68, 75, 68, 78, 0, 97, 0, 0, 0, 30];
+    check(proto_enc_key("DKDN", 97, 0, 30)? == golden, "DKDN bytes")?;
+    let k: KeyEv = proto_dec_key(golden, "DKDN")?;
+    check(k.id == 97 && k.mask == 0 && k.button == 30, "DKDN fields")?;
+    let u: KeyEv = proto_dec_key(proto_enc_key("DKUP", 97, 0, 30)?, "DKUP")?;
+    check(u.button == 30, "DKUP round-trip")?;
+    let r: KeyRepeatEv = proto_dec_key_repeat(proto_enc_key_repeat(97, 0, 3, 30)?)?;
+    check(r.count == 3 && r.id == 97, "DKRP round-trip")?;
+    let bad: Result<KeyEv, string> = proto_dec_key(golden, "DKUP");
+    let want_bad: Result<KeyEv, string> = Err("expected DKUP, got DKDN");
+    check(bad == want_bad, "wrong-code key loud")?;
+    return Ok(true);
+}
+
+fn t_mouse() -> Result<bool, string> {
+    check(proto_enc_button("DMDN", 1)? == [68, 77, 68, 78, 1], "DMDN bytes")?;
+    let b: ButtonEv = proto_dec_button(proto_enc_button("DMUP", 3)?, "DMUP")?;
+    check(b.button == 3, "DMUP round-trip")?;
+    check(proto_enc_mouse_move("DMRM", -5, 10)? == [68, 77, 82, 77, 255, 251, 0, 10], "DMRM bytes")?;
+    let m: MouseMoveEv = proto_dec_mouse_move(proto_enc_mouse_move("DMRM", -5, 10)?, "DMRM")?;
+    check(m.x == -5 && m.y == 10, "DMRM signed")?;
+    check(proto_enc_wheel(0, -120)? == [68, 77, 87, 77, 0, 0, 255, 136], "DMWM bytes")?;
+    let w: WheelEv = proto_dec_wheel(proto_enc_wheel(0, -120)?)?;
+    check(w.dx == 0 && w.dy == -120, "DMWM signed")?;
+    let mv: MouseMoveEv = proto_dec_mouse_move(proto_enc_mouse_move("DMMV", 100, 200)?, "DMMV")?;
+    check(mv.x == 100 && mv.y == 200, "DMMV round-trip")?;
+    return Ok(true);
+}
+
+fn t_info_options() -> Result<bool, string> {
+    let info: ScreenInfoEv = proto_dec_info(proto_enc_info(0, 0, 1920, 1080, 0, 100, 200)?)?;
+    check(info.w == 1920 && info.h == 1080 && info.mx == 100 && info.my == 200, "DINF fields")?;
+    let id: int = proto_option_id("SSWT")?;
+    check(proto_option_code(id)? == "SSWT", "option id round-trip")?;
+    let pairs: Array<int> = proto_dec_options(proto_enc_options([id, 5])?)?;
+    check(pairs == [id, 5], "DSOP round-trip")?;
+    let odd: Result<Array<int>, string> = proto_enc_options([id]);
+    let want_odd: Result<Array<int>, string> = Err("options list must hold id/value pairs");
+    check(odd == want_odd, "odd options loud")?;
+    return Ok(true);
+}
+
+fn t_grab_error() -> Result<bool, string> {
+    let v: VersionEv = proto_dec_err_version(proto_enc_err_version(1, 6)?)?;
+    check(v.major == 1 && v.minor == 6, "EICV round-trip")?;
+    check(!proto_valid_code("abc"), "short code rejected")?;
+    check(!proto_valid_code("TOOLONG"), "long code rejected")?;
+    check(!proto_valid_code("ab1d"), "non-upper code rejected")?;
+    check(proto_valid_code("DMMV"), "good code accepted")?;
+    return Ok(true);
+}
+
+fn main() -> int {
+    let want: Result<bool, string> = Ok(true);
+    let mut failures: int = 0;
+    let r0: Result<bool, string> = t_hello();
+    if r0 != want {
+        println(r0);
+        failures = failures + 1;
+    }
+    let r1: Result<bool, string> = t_framing();
+    if r1 != want {
+        println(r1);
+        failures = failures + 1;
+    }
+    let r2: Result<bool, string> = t_enter();
+    if r2 != want {
+        println(r2);
+        failures = failures + 1;
+    }
+    let r3: Result<bool, string> = t_key();
+    if r3 != want {
+        println(r3);
+        failures = failures + 1;
+    }
+    let r4: Result<bool, string> = t_mouse();
+    if r4 != want {
+        println(r4);
+        failures = failures + 1;
+    }
+    let r5: Result<bool, string> = t_info_options();
+    if r5 != want {
+        println(r5);
+        failures = failures + 1;
+    }
+    let r6: Result<bool, string> = t_grab_error();
+    if r6 != want {
+        println(r6);
+        failures = failures + 1;
+    }
+    if failures != 0 {
+        return 1;
+    }
+    println("protocol tests passed");
+    return 0;
+}

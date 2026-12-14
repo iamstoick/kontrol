@@ -1,0 +1,477 @@
+import "gzv.std/strings.gzv";
+
+import "gzv.std/bytes.gzv";
+
+struct ProtoHello { major: int, minor: int }
+
+struct ProtoHelloBack { major: int, minor: int, name: string }
+
+struct EnterEv { x: int, y: int, seq: int, mask: int }
+
+struct KeyEv { id: int, mask: int, button: int }
+
+struct KeyRepeatEv { id: int, mask: int, count: int, button: int }
+
+struct MouseMoveEv { x: int, y: int }
+
+struct WheelEv { dx: int, dy: int }
+
+struct ButtonEv { button: int }
+
+struct ScreenInfoEv { x: int, y: int, w: int, h: int, warp: int, mx: int, my: int }
+
+struct VersionEv { major: int, minor: int }
+
+fn proto_major() -> int {
+    return 1;
+}
+
+fn proto_minor() -> int {
+    return 6;
+}
+
+fn proto_default_port() -> int {
+    return 24800;
+}
+
+fn proto_max_hello() -> int {
+    return 1024;
+}
+
+fn proto_max_message() -> int {
+    return 4194304;
+}
+
+fn proto_alpha() -> string {
+    return " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+}
+
+fn proto_char_byte(c: string) -> int {
+    let alpha: string = proto_alpha();
+    let mut i: int = 0;
+    while i < len(alpha) {
+        if char_at(alpha, i) == c {
+            return 32 + i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+/// ASCII string to bytes. Loud `Err` on non-ASCII (documented limit).
+fn proto_ascii_bytes(s: string) -> Result<Array<int>, string> {
+    let mut out: Array<int> = [];
+    for c in split(s, "") {
+        if c == "\t" {
+            push(out, 9);
+        } else if c == "\n" {
+            push(out, 10);
+        } else if c == "\r" {
+            push(out, 13);
+        } else {
+            let b: int = proto_char_byte(c);
+            if b < 0 {
+                return Err("non-ASCII in protocol string");
+            }
+            push(out, b);
+        }
+    }
+    return Ok(out);
+}
+
+/// Bytes to ASCII string. Loud `Err` on bytes outside the text range.
+fn proto_ascii_string(data: Array<int>) -> Result<string, string> {
+    let alpha: string = proto_alpha();
+    let mut out: string = "";
+    for i in 0 .. len(data) {
+        let b: int = data[i];
+        if b == 9 {
+            out = out + "\t";
+        } else if b == 10 {
+            out = out + "\n";
+        } else if b == 13 {
+            out = out + "\r";
+        } else if b < 32 || b > 126 {
+            return Err("non-ASCII byte in protocol payload");
+        } else {
+            out = out + char_at(alpha, b - 32);
+        }
+    }
+    return Ok(out);
+}
+
+fn proto_put_u8(v: int) -> Result<Array<int>, string> {
+    if v < 0 || v > 255 {
+        return Err("u8 out of range: " + to_string(v));
+    }
+    return Ok([v]);
+}
+
+fn proto_put_u16(v: int) -> Result<Array<int>, string> {
+    return bytes_u16be_bytes(v);
+}
+
+fn proto_put_u32(v: int) -> Result<Array<int>, string> {
+    return bytes_u32be_bytes(v);
+}
+
+/// Signed 16-bit big-endian (`DMRM` deltas, `DMWM` wheel, `DINF`).
+fn proto_put_i16(v: int) -> Result<Array<int>, string> {
+    if v < -32768 || v > 32767 {
+        return Err("i16 out of range: " + to_string(v));
+    }
+    if v < 0 {
+        return bytes_u16be_bytes(v + 65536);
+    }
+    return bytes_u16be_bytes(v);
+}
+
+/// Decode signed 16-bit big-endian at `at` (panics out of range).
+fn proto_get_i16(data: Array<int>, at: int) -> int {
+    let u: int = bytes_u16be(data, at);
+    if u >= 32768 {
+        return u - 65536;
+    }
+    return u;
+}
+
+/// Frame one message: 4-byte big-endian length + payload.
+fn proto_frame(payload: Array<int>) -> Result<Array<int>, string> {
+    let head: Array<int> = bytes_u32be_bytes(len(payload))?;
+    return Ok(bytes_concat(head, payload));
+}
+
+/// Validate and strip the 4-byte length prefix of one packet.
+fn proto_unframe(packet: Array<int>) -> Result<Array<int>, string> {
+    if len(packet) < 4 {
+        return Err("packet too short for length prefix");
+    }
+    let want: int = bytes_u32be(packet, 0);
+    if want != len(packet) - 4 {
+        return Err("packet length mismatch");
+    }
+    return Ok(bytes_slice(packet, 4, len(packet)));
+}
+
+fn proto_is_upper(c: string) -> bool {
+    let alpha: string = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    for k in split(alpha, "") {
+        if k == c {
+            return true;
+        } else {
+        }
+    }
+    return false;
+}
+
+/// Message codes are 4 uppercase ASCII letters (`CNOP`, `DMMV`, ...).
+fn proto_valid_code(code: string) -> bool {
+    if len(code) != 4 {
+        return false;
+    }
+    for c in split(code, "") {
+        if !proto_is_upper(c) {
+            return false;
+        } else {
+        }
+    }
+    return true;
+}
+
+/// Build a message payload: 4-byte code + body.
+fn proto_msg(code: string, body: Array<int>) -> Result<Array<int>, string> {
+    if !proto_valid_code(code) {
+        return Err("bad message code: " + code);
+    }
+    let head: Array<int> = proto_ascii_bytes(code)?;
+    return Ok(bytes_concat(head, body));
+}
+
+/// Read the 4-byte code of a message payload.
+fn proto_msg_code(payload: Array<int>) -> Result<string, string> {
+    if len(payload) < 4 {
+        return Err("message too short for code");
+    }
+    let code: string = proto_ascii_string(bytes_slice(payload, 0, 4))?;
+    if !proto_valid_code(code) {
+        return Err("bad message code bytes");
+    }
+    return Ok(code);
+}
+
+/// Bytes after the 4-byte code.
+fn proto_msg_body(payload: Array<int>) -> Result<Array<int>, string> {
+    if len(payload) < 4 {
+        return Err("message too short for code");
+    }
+    return Ok(bytes_slice(payload, 4, len(payload)));
+}
+
+/// Check the code, then return the body.
+fn proto_expect(payload: Array<int>, code: string) -> Result<Array<int>, string> {
+    let got: string = proto_msg_code(payload)?;
+    if got != code {
+        return Err("expected " + code + ", got " + got);
+    }
+    return proto_msg_body(payload);
+}
+
+/// Empty-body message (`CNOP`, `CBYE`, `COUT`, `CALV`, `QINF`, ...).
+fn proto_basic(code: string) -> Result<Array<int>, string> {
+    let empty: Array<int> = [];
+    return proto_msg(code, empty);
+}
+
+/// Server greeting: `Barrier` + u16 major + u16 minor (11 bytes, raw).
+fn proto_hello_encode(major: int, minor: int) -> Result<Array<int>, string> {
+    let head: Array<int> = proto_ascii_bytes("Barrier")?;
+    let tail: Array<int> = bytes_concat(proto_put_u16(major)?, proto_put_u16(minor)?);
+    return Ok(bytes_concat(head, tail));
+}
+
+fn proto_hello_decode(data: Array<int>) -> Result<ProtoHello, string> {
+    if len(data) != 11 {
+        return Err("bad hello length");
+    }
+    let magic: Array<int> = [66, 97, 114, 114, 105, 101, 114];
+    for i in 0 .. 7 {
+        if data[i] != magic[i] {
+            return Err("bad hello magic");
+        } else {
+        }
+    }
+    let major: int = bytes_u16be(data, 7);
+    let minor: int = bytes_u16be(data, 9);
+    return Ok(ProtoHello { major: major, minor: minor });
+}
+
+/// Client greeting: hello + screen-name bytes (raw, at most 1024).
+fn proto_hello_back_encode(major: int, minor: int, name: string) -> Result<Array<int>, string> {
+    if len(name) == 0 {
+        return Err("empty screen name");
+    }
+    let hello: Array<int> = proto_hello_encode(major, minor)?;
+    let tail: Array<int> = proto_ascii_bytes(name)?;
+    let out: Array<int> = bytes_concat(hello, tail);
+    if len(out) > proto_max_hello() {
+        return Err("hello-back exceeds max length");
+    }
+    return Ok(out);
+}
+
+fn proto_hello_back_decode(data: Array<int>) -> Result<ProtoHelloBack, string> {
+    if len(data) > proto_max_hello() {
+        return Err("hello-back exceeds max length");
+    }
+    if len(data) < 12 {
+        return Err("hello-back too short for a name");
+    }
+    let hello: ProtoHello = proto_hello_decode(bytes_slice(data, 0, 11))?;
+    let name: string = proto_ascii_string(bytes_slice(data, 11, len(data)))?;
+    if len(name) == 0 {
+        return Err("empty screen name");
+    }
+    return Ok(ProtoHelloBack { major: hello.major, minor: hello.minor, name: name });
+}
+
+/// `CINN`: enter screen at (x, y), sequence number, modifier mask.
+fn proto_enc_enter(x: int, y: int, seq: int, mask: int) -> Result<Array<int>, string> {
+    let b0: Array<int> = bytes_concat(proto_put_u16(x)?, proto_put_u16(y)?);
+    let b1: Array<int> = bytes_concat(b0, proto_put_u32(seq)?);
+    let body: Array<int> = bytes_concat(b1, proto_put_u16(mask)?);
+    return proto_msg("CINN", body);
+}
+
+fn proto_dec_enter(payload: Array<int>) -> Result<EnterEv, string> {
+    let body: Array<int> = proto_expect(payload, "CINN")?;
+    if len(body) != 10 {
+        return Err("bad CINN length");
+    }
+    let x: int = bytes_u16be(body, 0);
+    let y: int = bytes_u16be(body, 2);
+    let seq: int = bytes_u32be(body, 4);
+    let mask: int = bytes_u16be(body, 8);
+    return Ok(EnterEv { x: x, y: y, seq: seq, mask: mask });
+}
+
+/// `DKDN`/`DKUP`: KeyID (u16 on the wire), modifier mask, KeyButton.
+fn proto_enc_key(code: string, id: int, mask: int, button: int) -> Result<Array<int>, string> {
+    if code != "DKDN" && code != "DKUP" {
+        return Err("bad key code: " + code);
+    }
+    let b0: Array<int> = bytes_concat(proto_put_u16(id)?, proto_put_u16(mask)?);
+    let body: Array<int> = bytes_concat(b0, proto_put_u16(button)?);
+    return proto_msg(code, body);
+}
+
+fn proto_dec_key(payload: Array<int>, code: string) -> Result<KeyEv, string> {
+    let body: Array<int> = proto_expect(payload, code)?;
+    if len(body) != 6 {
+        return Err("bad key message length");
+    }
+    let id: int = bytes_u16be(body, 0);
+    let mask: int = bytes_u16be(body, 2);
+    let button: int = bytes_u16be(body, 4);
+    return Ok(KeyEv { id: id, mask: mask, button: button });
+}
+
+/// `DKRP`: KeyID, modifier mask, repeat count, KeyButton.
+fn proto_enc_key_repeat(id: int, mask: int, count: int, button: int) -> Result<Array<int>, string> {
+    let b0: Array<int> = bytes_concat(proto_put_u16(id)?, proto_put_u16(mask)?);
+    let b1: Array<int> = bytes_concat(b0, proto_put_u16(count)?);
+    let body: Array<int> = bytes_concat(b1, proto_put_u16(button)?);
+    return proto_msg("DKRP", body);
+}
+
+fn proto_dec_key_repeat(payload: Array<int>) -> Result<KeyRepeatEv, string> {
+    let body: Array<int> = proto_expect(payload, "DKRP")?;
+    if len(body) != 8 {
+        return Err("bad DKRP length");
+    }
+    let id: int = bytes_u16be(body, 0);
+    let mask: int = bytes_u16be(body, 2);
+    let count: int = bytes_u16be(body, 4);
+    let button: int = bytes_u16be(body, 6);
+    return Ok(KeyRepeatEv { id: id, mask: mask, count: count, button: button });
+}
+
+/// `DMMV`: absolute move. `DMRM`: relative move (signed deltas).
+fn proto_enc_mouse_move(code: string, x: int, y: int) -> Result<Array<int>, string> {
+    if code != "DMMV" && code != "DMRM" {
+        return Err("bad mouse-move code: " + code);
+    }
+    let mut body: Array<int> = [0, 0, 0, 0];
+    if code == "DMMV" {
+        let bx: Array<int> = proto_put_u16(x)?;
+        let by: Array<int> = proto_put_u16(y)?;
+        body[0] = bx[0];
+        body[1] = bx[1];
+        body[2] = by[0];
+        body[3] = by[1];
+    } else {
+        let bx: Array<int> = proto_put_i16(x)?;
+        let by: Array<int> = proto_put_i16(y)?;
+        body[0] = bx[0];
+        body[1] = bx[1];
+        body[2] = by[0];
+        body[3] = by[1];
+    }
+    return proto_msg(code, body);
+}
+
+fn proto_dec_mouse_move(payload: Array<int>, code: string) -> Result<MouseMoveEv, string> {
+    let body: Array<int> = proto_expect(payload, code)?;
+    if len(body) != 4 {
+        return Err("bad mouse-move length");
+    }
+    if code == "DMMV" {
+        return Ok(MouseMoveEv { x: bytes_u16be(body, 0), y: bytes_u16be(body, 2) });
+    }
+    return Ok(MouseMoveEv { x: proto_get_i16(body, 0), y: proto_get_i16(body, 2) });
+}
+
+/// `DMWM`: scroll deltas (signed; +120 is one tick forward/right).
+fn proto_enc_wheel(dx: int, dy: int) -> Result<Array<int>, string> {
+    let body: Array<int> = bytes_concat(proto_put_i16(dx)?, proto_put_i16(dy)?);
+    return proto_msg("DMWM", body);
+}
+
+fn proto_dec_wheel(payload: Array<int>) -> Result<WheelEv, string> {
+    let body: Array<int> = proto_expect(payload, "DMWM")?;
+    if len(body) != 4 {
+        return Err("bad DMWM length");
+    }
+    return Ok(WheelEv { dx: proto_get_i16(body, 0), dy: proto_get_i16(body, 2) });
+}
+
+/// `DMDN`/`DMUP`: mouse button id (1 byte).
+fn proto_enc_button(code: string, button: int) -> Result<Array<int>, string> {
+    if code != "DMDN" && code != "DMUP" {
+        return Err("bad button code: " + code);
+    }
+    return proto_msg(code, proto_put_u8(button)?);
+}
+
+fn proto_dec_button(payload: Array<int>, code: string) -> Result<ButtonEv, string> {
+    let body: Array<int> = proto_expect(payload, code)?;
+    if len(body) != 1 {
+        return Err("bad button length");
+    }
+    return Ok(ButtonEv { button: body[0] });
+}
+
+/// `DINF`: screen geometry + cursor (seven signed 16-bit fields).
+fn proto_enc_info(x: int, y: int, w: int, h: int, warp: int, mx: int, my: int) -> Result<Array<int>, string> {
+    let b0: Array<int> = bytes_concat(proto_put_i16(x)?, proto_put_i16(y)?);
+    let b1: Array<int> = bytes_concat(b0, proto_put_i16(w)?);
+    let b2: Array<int> = bytes_concat(b1, proto_put_i16(h)?);
+    let b3: Array<int> = bytes_concat(b2, proto_put_i16(warp)?);
+    let b4: Array<int> = bytes_concat(b3, proto_put_i16(mx)?);
+    let body: Array<int> = bytes_concat(b4, proto_put_i16(my)?);
+    return proto_msg("DINF", body);
+}
+
+fn proto_dec_info(payload: Array<int>) -> Result<ScreenInfoEv, string> {
+    let body: Array<int> = proto_expect(payload, "DINF")?;
+    if len(body) != 14 {
+        return Err("bad DINF length");
+    }
+    return Ok(ScreenInfoEv { x: proto_get_i16(body, 0), y: proto_get_i16(body, 2), w: proto_get_i16(body, 4), h: proto_get_i16(body, 6), warp: proto_get_i16(body, 8), mx: proto_get_i16(body, 10), my: proto_get_i16(body, 12) });
+}
+
+/// 4-letter option id to u32 (`OPTION_CODE` in `option_types.h`).
+fn proto_option_id(code: string) -> Result<int, string> {
+    let raw: Array<int> = proto_ascii_bytes(code)?;
+    if len(raw) != 4 {
+        return Err("option id must be 4 chars: " + code);
+    }
+    return Ok(raw[0] * 16777216 + raw[1] * 65536 + raw[2] * 256 + raw[3]);
+}
+
+fn proto_option_code(v: int) -> Result<string, string> {
+    let raw: Array<int> = proto_put_u32(v)?;
+    return proto_ascii_string(raw);
+}
+
+/// `DSOP`: flat [id, value, id, value, ...] u32 list (even length).
+fn proto_enc_options(pairs: Array<int>) -> Result<Array<int>, string> {
+    if len(pairs) - len(pairs) / 2 * 2 != 0 {
+        return Err("options list must hold id/value pairs");
+    }
+    let mut body: Array<int> = [];
+    for v in pairs {
+        let chunk: Array<int> = proto_put_u32(v)?;
+        for b in chunk {
+            push(body, b);
+        }
+    }
+    return proto_msg("DSOP", body);
+}
+
+fn proto_dec_options(payload: Array<int>) -> Result<Array<int>, string> {
+    let body: Array<int> = proto_expect(payload, "DSOP")?;
+    if len(body) - len(body) / 8 * 8 != 0 {
+        return Err("bad DSOP length");
+    }
+    let mut out: Array<int> = [];
+    let mut i: int = 0;
+    while i < len(body) {
+        push(out, bytes_u32be(body, i));
+        i = i + 4;
+    }
+    return Ok(out);
+}
+
+/// `EICV`: incompatible-version error (major + minor).
+fn proto_enc_err_version(major: int, minor: int) -> Result<Array<int>, string> {
+    let body: Array<int> = bytes_concat(proto_put_u16(major)?, proto_put_u16(minor)?);
+    return proto_msg("EICV", body);
+}
+
+fn proto_dec_err_version(payload: Array<int>) -> Result<VersionEv, string> {
+    let body: Array<int> = proto_expect(payload, "EICV")?;
+    if len(body) != 4 {
+        return Err("bad EICV length");
+    }
+    return Ok(VersionEv { major: bytes_u16be(body, 0), minor: bytes_u16be(body, 2) });
+}

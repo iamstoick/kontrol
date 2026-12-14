@@ -1,0 +1,131 @@
+# barrier-toto — Barrier (KVM switch) ported to Toto
+
+Barrier shares one keyboard and mouse across many machines: move the
+pointer off the edge of the screen and the next machine takes over.
+This project re-implements Barrier's portable core in
+[Toto](https://github.com/iamstoick/toto) (`.gzv` sources): the 1.6
+wire protocol, the server screen/link/alias/option configuration, the
+server/client session handshake and packet flow, and clipboard/file
+streaming. Platform input capture/injection and the Qt GUI stay behind
+a small documented adapter seam (`lib/platform.gzv`).
+
+Original: <https://github.com/debauchee/barrier> (GPL-2.0, fork of
+Synergy 1.9). This port keeps the protocol behavior; see
+**Porting notes** below for the deliberate deviations.
+
+## Layout
+
+| Path | Contents |
+| ---- | -------- |
+| `toto.toml` | project manifest (`barrier-toto` 1.6.0, entry `main.gzv`) |
+| `main.gzv` | loopback demo: self-check + live 127.0.0.1:24800 handshake |
+| `lib/protocol.gzv` | greeting handshake, packet framing, all 1.6 message codecs |
+| `lib/clipboard.gzv` | clipboard grab/streaming, file transfer, drag info |
+| `lib/config.gzv` | screens, links, aliases, options, text-format parsing |
+| `lib/session.gzv` | handshake, framed send/recv, routing, keepalive, TLS twins |
+| `lib/platform.gzv` | platform adapter seam + null adapter |
+| `tests/` | one `toto test` program per library module |
+
+## Prerequisites
+
+- A Toto toolchain build (`toto run/test/lint/fmt`). The stock build
+  links the system `libpq`/`libmysqlclient` SONAMEs even when no
+  program uses the DB modules; if your distro lacks the `-dev`
+  packages, extract the two runtime debs and put them on the link
+  and load paths (no root needed):
+
+```sh
+mkdir -p /tmp/dblibs/lib && cd /tmp/dblibs
+apt-get download libpq5 libmysqlclient24
+dpkg-deb -x libpq5_*.deb pq && dpkg-deb -x libmysqlclient24_*.deb my
+cp pq/usr/lib/x86_64-linux-gnu/libpq.so.5* lib/
+cp my/usr/lib/x86_64-linux-gnu/libmysqlclient.so.24* lib/
+cp pq/usr/lib/x86_64-linux-gnu/libpq.so.5.18 lib/libpq.so
+cp my/usr/lib/x86_64-linux-gnu/libmysqlclient.so.24.2.13 lib/libmysqlclient.so
+export RUSTFLAGS="-L /tmp/dblibs/lib" LD_LIBRARY_PATH="/tmp/dblibs/lib"
+cargo build -p toto-cli   # from a toto checkout
+```
+
+## Usage
+
+From the project root (with `LD_LIBRARY_PATH` set as above):
+
+```sh
+toto test        # 4 suites: protocol, clipboard, config, session
+toto run main.gzv  # self-check, then a live server+client exchange
+toto lint main.gzv tests/test_protocol.gzv tests/test_clipboard.gzv \
+  tests/test_config.gzv tests/test_session.gzv
+toto fmt main.gzv lib/*.gzv tests/*.gzv
+```
+
+`toto run` prints (exact first lines):
+
+```text
+PROTO-OK
+served: toto-client
+hello: 1.6
+Ok("CLIENT-OK")
+```
+
+then the server-side keepalive result, `adapter: null`, and the
+adapter contract. Exit code is `0` only when every check passes.
+
+## API sketch
+
+```gzv
+import "lib/protocol.gzv";
+import "lib/session.gzv";
+
+// one framed mouse-move payload, then onto the wire:
+let payload: Array<int> = proto_enc_mouse_move("DMMV", 100, 200)?;
+sess_send_packet(conn, payload)?;
+
+// grow a server config and route leaving the current screen right:
+let cfg: CfgConfig = cfg_parse(read_file("barrier.conf"))?;
+let next: string = sess_route(cfg, active, "right");
+```
+
+`lib/session.gzv` also ships `sess_tls_server` / `sess_tls_client`
+(plus framed TLS send/recv twins) that upgrade a connected socket via
+`gzv.std/tls`; they are compile-checked, not exercised by the demo
+(the demo has no certificates).
+
+## Porting notes
+
+- **Loopback bind.** `gzv.std/net` `net_tcp_listen` binds `127.0.0.1`
+  only, so a pure-Toto server cannot accept LAN peers yet; the demo
+  runs both ends on loopback. Real deployments put a tiny TCP
+  forwarder (or an `socat` relay) in front until Toto allows wider
+  binds.
+- **Platform I/O is a seam, not a stub.** Capturing and injecting
+  input needs X11/XTEST, Win32 `SendInput`, CGEvent, or a Wayland
+  portal — none reachable from pure Toto. `lib/platform.gzv`
+  defines the `PlatEvent`/`PlatCaps` contract and a null adapter;
+  real adapters are `unsafe extern "C"` shims after the
+  `gzv.std/ffi` pattern, with the session layer unchanged.
+- **No GUI.** There is no Toto widget toolkit; server configuration
+  is the line-based format in `lib/config.gzv`, not the Qt dialogs.
+- **Byte order normalized.** Multi-byte integers are big-endian
+  everywhere (`%2i`/`%4i` NBO). The one C++ path that `memcpy`s a
+  host-order sequence number into clipboard chunks is normalized to
+  big-endian here.
+- **ASCII text.** Toto cannot mint non-ASCII strings (no `chr`
+  builtin), so screen names, config text, drag paths, and the
+  text-form clipboard helpers are ASCII-only and fail loudly
+  otherwise; binary clipboard/file payloads travel as raw
+  `Array<int>` bytes either way.
+- **Protocol scope.** 1.6 messages are implemented; the 1.0-only
+  key formats (`DKDN1_0`, `DKRP1_0`, `DKUP1_0`, `DMWM1_0`) are
+  accepted nowhere and every 1.x minor is negotiated down to the
+  1.6 codec set. The demo speaks plain TCP; TLS is provided but
+  needs certificates at the call site.
+
+## Mapping to the C++ tree
+
+| C++ (`src/lib/…`) | Toto |
+| ------------------ | ---- |
+| `barrier/protocol_types.*`, `ProtocolUtil`, `PacketStreamFilter` | `lib/protocol.gzv` |
+| `ClipboardChunk`, `FileChunk`, `StreamChunker` (framing half) | `lib/clipboard.gzv` |
+| `server/Config.*`, `option_types.h` | `lib/config.gzv` |
+| `server/ClientListener`, `client/ServerProxy`, keepalive/route core | `lib/session.gzv` |
+| `platform/*`, `arch/*`, `gui/*` | `lib/platform.gzv` seam |

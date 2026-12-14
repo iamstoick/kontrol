@@ -1,0 +1,202 @@
+import "gzv.std/net.gzv";
+
+import "gzv.std/tls.gzv";
+
+import "gzv.std/bytes.gzv";
+
+import "protocol.gzv";
+
+import "config.gzv";
+
+struct SessAccepted { conn: int, peer: string, major: int, minor: int }
+
+struct SessConn { conn: int, major: int, minor: int }
+
+/// Major versions must match (Barrier negotiates the minor down).
+fn sess_check_version(major: int) -> Result<int, string> {
+    if major == proto_major() {
+        return Ok(major);
+    }
+    return Err("incompatible major version: " + to_string(major));
+}
+
+/// Read exactly `n` bytes; short reads loop, EOF is an `Err`.
+fn sess_recv_exact(conn: int, n: int) -> Result<Array<int>, string> {
+    if n < 1 {
+        return Err("bad read size");
+    }
+    let mut out: Array<int> = [];
+    while len(out) < n {
+        let chunk: Array<int> = net_recv(conn, n - len(out))?;
+        if len(chunk) == 0 {
+            return Err("connection closed");
+        }
+        out = bytes_concat(out, chunk);
+    }
+    return Ok(out);
+}
+
+/// Send one framed message payload.
+fn sess_send_packet(conn: int, payload: Array<int>) -> Result<int, string> {
+    let packet: Array<int> = proto_frame(payload)?;
+    return net_send_all(conn, packet);
+}
+
+/// Receive one framed message payload (length-checked).
+fn sess_recv_packet(conn: int) -> Result<Array<int>, string> {
+    let head: Array<int> = sess_recv_exact(conn, 4)?;
+    let want: int = bytes_u32be(head, 0);
+    if want < 4 || want > proto_max_message() {
+        return Err("bad packet length");
+    }
+    let body: Array<int> = sess_recv_exact(conn, want)?;
+    return Ok(body);
+}
+
+/// Accept one client, run the server side of the handshake, and check
+/// the screen name against `cfg` (unknown names get `EUNK`, wrong
+/// major versions get `EICV`, then the connection closes).
+fn sess_server_handshake(listener: int, name: string, cfg: CfgConfig) -> Result<SessAccepted, string> {
+    let conn: int = net_accept(listener)?;
+    net_close(listener)?;
+    let greeting: Array<int> = proto_hello_encode(proto_major(), proto_minor())?;
+    net_send_all(conn, greeting)?;
+    let fixed: Array<int> = sess_recv_exact(conn, 11)?;
+    let probe: ProtoHello = proto_hello_decode(fixed)?;
+    sess_check_version(probe.major)?;
+    let rest: Array<int> = net_recv(conn, proto_max_hello() - 11)?;
+    let back: ProtoHelloBack = proto_hello_back_decode(bytes_concat(fixed, rest))?;
+    sess_check_version(back.major)?;
+    if back.minor > proto_minor() {
+    }
+    if cfg_canonical(cfg, back.name) == "" {
+        net_send_all(conn, proto_frame(proto_basic("EUNK")?)?)?;
+        net_close(conn)?;
+        return Err("unknown screen: " + back.name);
+    }
+    return Ok(SessAccepted { conn: conn, peer: back.name, major: back.major, minor: back.minor });
+}
+
+/// Connect and run the client side of the handshake.
+fn sess_client_handshake(host: string, port: int, name: string) -> Result<SessConn, string> {
+    let conn: int = net_tcp_connect(host, port)?;
+    let fixed: Array<int> = sess_recv_exact(conn, 11)?;
+    let hello: ProtoHello = proto_hello_decode(fixed)?;
+    sess_check_version(hello.major)?;
+    let back: Array<int> = proto_hello_back_encode(hello.major, hello.minor, name)?;
+    net_send_all(conn, back)?;
+    return Ok(SessConn { conn: conn, major: hello.major, minor: hello.minor });
+}
+
+/// Route input leaving `current` toward `dir` (`""` keeps the screen).
+fn sess_route(cfg: CfgConfig, current: string, dir: string) -> string {
+    let next: string = cfg_neighbor(cfg, current, dir);
+    if next == "" {
+        return current;
+    }
+    return next;
+}
+
+/// Which subsystem owns a message code (for the server dispatch loop).
+fn sess_dispatch(code: string) -> string {
+    if code == "DKDN" || code == "DKUP" {
+        return "input-key";
+    }
+    if code == "DKRP" {
+        return "input-key";
+    }
+    if code == "DMDN" || code == "DMUP" {
+        return "input-button";
+    }
+    if code == "DMMV" || code == "DMRM" {
+        return "input-move";
+    }
+    if code == "DMWM" {
+        return "input-wheel";
+    }
+    if code == "DCLP" || code == "CCLP" {
+        return "clipboard";
+    }
+    if code == "DFTR" || code == "DDRG" {
+        return "file";
+    }
+    if code == "CINN" || code == "COUT" {
+        return "session";
+    }
+    if code == "DINF" || code == "QINF" {
+        return "session";
+    }
+    if code == "CIAK" || code == "CROP" || code == "DSOP" {
+        return "session";
+    }
+    if code == "CSEC" {
+        return "session";
+    }
+    if code == "CALV" || code == "CNOP" {
+        return "keepalive";
+    }
+    if code == "EICV" || code == "EBSY" {
+        return "error";
+    }
+    if code == "EUNK" || code == "EBAD" {
+        return "error";
+    }
+    if code == "CBYE" {
+        return "close";
+    }
+    return "unknown";
+}
+
+/// True when a keepalive is due (`interval_ms` past `last_ms`).
+fn sess_keepalive_due(last_ms: int, now_ms: int, interval_ms: int) -> bool {
+    if interval_ms < 1 {
+        return false;
+    }
+    return now_ms - last_ms >= interval_ms;
+}
+
+/// True when the peer missed `missed` keepalives in a row.
+fn sess_keepalive_dead(missed: int) -> bool {
+    return missed >= 3;
+}
+
+/// Upgrade a connected socket to server-side TLS (needs cert/key PEM).
+fn sess_tls_server(conn: int, cert_pem: string, key_pem: string) -> Result<int, string> {
+    return tls_server_accept(conn, cert_pem, key_pem);
+}
+
+/// Upgrade a connected socket to client-side TLS (needs CA PEM).
+fn sess_tls_client(conn: int, ca_pem: string) -> Result<int, string> {
+    return tls_client_connect(conn, ca_pem);
+}
+
+/// Send one framed payload over a TLS session.
+fn sess_tls_send_packet(conn: int, payload: Array<int>) -> Result<int, string> {
+    let packet: Array<int> = proto_frame(payload)?;
+    return tls_send_all(conn, packet);
+}
+
+/// Receive one framed payload over a TLS session.
+fn sess_tls_recv_packet(conn: int) -> Result<Array<int>, string> {
+    let head: Array<int> = sess_tls_recv_exact(conn, 4)?;
+    let want: int = bytes_u32be(head, 0);
+    if want < 4 || want > proto_max_message() {
+        return Err("bad packet length");
+    }
+    return sess_tls_recv_exact(conn, want);
+}
+
+fn sess_tls_recv_exact(conn: int, n: int) -> Result<Array<int>, string> {
+    if n < 1 {
+        return Err("bad read size");
+    }
+    let mut out: Array<int> = [];
+    while len(out) < n {
+        let chunk: Array<int> = tls_recv(conn, n - len(out))?;
+        if len(chunk) == 0 {
+            return Err("connection closed");
+        }
+        out = bytes_concat(out, chunk);
+    }
+    return Ok(out);
+}

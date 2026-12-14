@@ -1,0 +1,90 @@
+import "../lib/config.gzv";
+
+fn check(cond: bool, msg: string) -> Result<bool, string> {
+    if cond {
+        return Ok(true);
+    } else {
+        return Err(msg);
+    }
+}
+
+fn demo_cfg() -> Result<CfgConfig, string> {
+    let c0: CfgConfig = cfg_empty();
+    let c1: CfgConfig = cfg_add_screen(c0, "server")?;
+    let c2: CfgConfig = cfg_add_screen(c1, "client")?;
+    let c3: CfgConfig = cfg_set_link(c2, "server", "right", "client")?;
+    let c4: CfgConfig = cfg_set_link(c3, "client", "left", "server")?;
+    let c5: CfgConfig = cfg_add_alias(c4, "laptop", "client")?;
+    return cfg_set_option(c5, "SSWT", 5);
+}
+
+fn t_links() -> Result<bool, string> {
+    let cfg: CfgConfig = demo_cfg()?;
+    check(cfg_canonical(cfg, "server") == "server", "canonical self")?;
+    check(cfg_canonical(cfg, "laptop") == "client", "alias resolves")?;
+    check(cfg_canonical(cfg, "ghost") == "", "unknown empty")?;
+    check(cfg_neighbor(cfg, "server", "right") == "client", "right link")?;
+    check(cfg_neighbor(cfg, "client", "left") == "server", "left link")?;
+    check(cfg_neighbor(cfg, "server", "up") == "", "no link empty")?;
+    check(cfg_get_option(cfg, "SSWT", 0) == 5, "option read")?;
+    check(cfg_get_option(cfg, "CLPS", 1) == 1, "option default")?;
+    let valid: CfgConfig = cfg_validate(cfg)?;
+    check(len(valid.screens) == 2, "validate ok")?;
+    return Ok(true);
+}
+
+fn t_parse() -> Result<bool, string> {
+    let text: string = "# demo\nscreen server\nscreen client\nlink server right client\nlink client left server\nalias laptop client\noption SSWT 5\n";
+    let cfg: CfgConfig = cfg_parse(text)?;
+    check(cfg_neighbor(cfg, "server", "right") == "client", "parsed link")?;
+    check(cfg_canonical(cfg, "laptop") == "client", "parsed alias")?;
+    check(cfg_get_option(cfg, "SSWT", 0) == 5, "parsed option")?;
+    return Ok(true);
+}
+
+fn t_errors() -> Result<bool, string> {
+    let c0: CfgConfig = cfg_add_screen(cfg_empty(), "a")?;
+    let dup: Result<CfgConfig, string> = cfg_add_screen(c0, "a");
+    let want_dup: Result<CfgConfig, string> = Err("duplicate screen: a");
+    check(dup == want_dup, "dup screen loud")?;
+    let bad_dir: Result<CfgConfig, string> = cfg_set_link(c0, "a", "sideways", "b");
+    let want_dir: Result<CfgConfig, string> = Err("bad direction: sideways");
+    check(bad_dir == want_dir, "bad dir loud")?;
+    let c1: CfgConfig = cfg_add_screen(cfg_empty(), "x")?;
+    let c2: CfgConfig = cfg_set_link(c1, "x", "right", "ghost")?;
+    let bad_link: Result<CfgConfig, string> = cfg_validate(c2);
+    let want_link: Result<CfgConfig, string> = Err("link target unknown: ghost");
+    check(bad_link == want_link, "dangling link loud")?;
+    let bad_line: Result<CfgConfig, string> = cfg_parse("screen only\nbogus line here\n");
+    let want_line: Result<CfgConfig, string> = Err("unknown config line: bogus line here");
+    check(bad_line == want_line, "bad line loud")?;
+    let empty_cfg: Result<CfgConfig, string> = cfg_validate(cfg_empty());
+    let want_empty: Result<CfgConfig, string> = Err("no screens configured");
+    check(empty_cfg == want_empty, "empty config loud")?;
+    return Ok(true);
+}
+
+fn main() -> int {
+    let want: Result<bool, string> = Ok(true);
+    let mut failures: int = 0;
+    let r0: Result<bool, string> = t_links();
+    if r0 != want {
+        println(r0);
+        failures = failures + 1;
+    }
+    let r1: Result<bool, string> = t_parse();
+    if r1 != want {
+        println(r1);
+        failures = failures + 1;
+    }
+    let r2: Result<bool, string> = t_errors();
+    if r2 != want {
+        println(r2);
+        failures = failures + 1;
+    }
+    if failures != 0 {
+        return 1;
+    }
+    println("config tests passed");
+    return 0;
+}

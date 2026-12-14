@@ -1,0 +1,29 @@
+struct PlatCaps { name: string, can_capture: bool, can_inject: bool }
+
+struct PlatEvent { kind: string, key: int, mask: int, button: int, x: int, y: int, text: string }
+
+/// The built-in null adapter: same shape, no OS touch.
+fn plat_null_caps() -> PlatCaps {
+    return PlatCaps { name: "null", can_capture: false, can_inject: false };
+}
+
+/// Log-and-drop emit for the null adapter (returns 0 events injected).
+fn plat_null_emit(ev: PlatEvent) -> Result<int, string> {
+    println("null-adapter drop: " + ev.kind + " key=" + to_string(ev.key) + " button=" + to_string(ev.button) + " x=" + to_string(ev.x) + " y=" + to_string(ev.y));
+    return Ok(0);
+}
+
+/// The null adapter never produces input.
+fn plat_null_poll() -> Result<PlatEvent, string> {
+    return Err("null adapter: no input source");
+}
+
+/// Describe the FFI each real adapter must provide.
+fn plat_describe() -> string {
+    return "platform adapters: capture polls local input into PlatEvent; inject replays DMDN/DMUP/DMMV/DMRM/DMWM/DKDN/DKUP via host unsafe extern C shims (X11/XTEST, Win32 SendInput, CGEvent, Wayland portal); GUI stays host-side (no Toto widget toolkit)";
+}
+
+/// True for the event kinds that carry pointer motion.
+fn plat_is_motion(kind: string) -> bool {
+    return kind == "mouse-move" || kind == "mouse-rel";
+}

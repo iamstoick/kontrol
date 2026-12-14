@@ -1,0 +1,117 @@
+import "lib/protocol.gzv";
+
+import "lib/config.gzv";
+
+import "lib/clipboard.gzv";
+
+import "lib/session.gzv";
+
+import "lib/platform.gzv";
+
+import "gzv.std/net.gzv";
+
+fn demo_config() -> Result<CfgConfig, string> {
+    let c0: CfgConfig = cfg_empty();
+    let c1: CfgConfig = cfg_add_screen(c0, "toto-server")?;
+    let c2: CfgConfig = cfg_add_screen(c1, "toto-client")?;
+    let c3: CfgConfig = cfg_set_link(c2, "toto-server", "right", "toto-client")?;
+    return cfg_set_link(c3, "toto-client", "left", "toto-server");
+}
+
+fn demo_self_check() -> Result<string, string> {
+    let payload: Array<int> = proto_enc_mouse_move("DMMV", 100, 200)?;
+    let packet: Array<int> = proto_frame(payload)?;
+    let back: Array<int> = proto_unframe(packet)?;
+    let mv: MouseMoveEv = proto_dec_mouse_move(back, "DMMV")?;
+    if mv.x != 100 || mv.y != 200 {
+        return Err("self-check mouse move mismatch");
+    }
+    return Ok("PROTO-OK");
+}
+
+fn demo_serve_inner(listener: int) -> Result<string, string> {
+    let cfg: CfgConfig = demo_config()?;
+    let acc: SessAccepted = sess_server_handshake(listener, "toto-server", cfg)?;
+    println("served: " + acc.peer);
+    let mv: MouseMoveEv = proto_dec_mouse_move(sess_recv_packet(acc.conn)?, "DMMV")?;
+    if mv.x != 100 || mv.y != 200 {
+        net_close(acc.conn)?;
+        return Err("bad mouse move");
+    }
+    let key: KeyEv = proto_dec_key(sess_recv_packet(acc.conn)?, "DKDN")?;
+    if key.id != 97 || key.button != 30 {
+        net_close(acc.conn)?;
+        return Err("bad key press");
+    }
+    let s0: ClipMsg = clip_dec_data(sess_recv_packet(acc.conn)?)?;
+    let mut st: ClipState = clip_begin(s0.id, s0.seq);
+    st = clip_feed(st, s0)?;
+    let s1: ClipMsg = clip_dec_data(sess_recv_packet(acc.conn)?)?;
+    st = clip_feed(st, s1)?;
+    let s2: ClipMsg = clip_dec_data(sess_recv_packet(acc.conn)?)?;
+    st = clip_feed(st, s2)?;
+    if !st.done {
+        net_close(acc.conn)?;
+        return Err("clipboard never finished");
+    }
+    if proto_ascii_string(st.buf)? != "hi" {
+        net_close(acc.conn)?;
+        return Err("bad clipboard text");
+    }
+    sess_send_packet(acc.conn, proto_basic("CALV")?)?;
+    let code: string = proto_msg_code(sess_recv_packet(acc.conn)?)?;
+    if code != "CALV" {
+        net_close(acc.conn)?;
+        return Err("bad keepalive echo");
+    }
+    net_close(acc.conn)?;
+    return Ok("SERVE-OK");
+}
+
+fn demo_serve(listener: int, out: chan<Result<string, string>>) -> int {
+    out <- demo_serve_inner(listener);
+    return 0;
+}
+
+fn demo_client(port: int) -> Result<string, string> {
+    let c: SessConn = sess_client_handshake("127.0.0.1", port, "toto-client")?;
+    println("hello: 1." + to_string(c.minor));
+    sess_send_packet(c.conn, proto_enc_mouse_move("DMMV", 100, 200)?)?;
+    sess_send_packet(c.conn, proto_enc_key("DKDN", 97, 0, 30)?)?;
+    sess_send_packet(c.conn, clip_enc_start(clip_id_clipboard(), 7, 2)?)?;
+    sess_send_packet(c.conn, clip_enc_chunk(clip_id_clipboard(), 7, proto_ascii_bytes("hi")?)?)?;
+    sess_send_packet(c.conn, clip_enc_end(clip_id_clipboard(), 7)?)?;
+    let code: string = proto_msg_code(sess_recv_packet(c.conn)?)?;
+    if code != "CALV" {
+        net_close(c.conn)?;
+        return Err("no keepalive from server");
+    }
+    sess_send_packet(c.conn, proto_basic("CALV")?)?;
+    net_close(c.conn)?;
+    return Ok("CLIENT-OK");
+}
+
+fn demo_net() -> Result<string, string> {
+    let done = chan<Result<string, string>>(1);
+    let listener: int = net_tcp_listen(proto_default_port())?;
+    spawn {
+        demo_serve(listener, done);
+    }
+    let cr: string = demo_client(proto_default_port())?;
+    println(<-done);
+    return Ok(cr);
+}
+
+fn main() -> int {
+    println(demo_self_check());
+    let r: Result<string, string> = demo_net();
+    println(r);
+    let want: Result<string, string> = Ok("CLIENT-OK");
+    if r != want {
+        return 1;
+    }
+    let caps: PlatCaps = plat_null_caps();
+    println("adapter: " + caps.name);
+    println(plat_describe());
+    return 0;
+}

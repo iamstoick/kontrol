@@ -1,0 +1,96 @@
+import "../lib/session.gzv";
+
+fn check(cond: bool, msg: string) -> Result<bool, string> {
+    if cond {
+        return Ok(true);
+    } else {
+        return Err(msg);
+    }
+}
+
+fn demo_cfg() -> Result<CfgConfig, string> {
+    let c0: CfgConfig = cfg_empty();
+    let c1: CfgConfig = cfg_add_screen(c0, "server")?;
+    let c2: CfgConfig = cfg_add_screen(c1, "client")?;
+    let c3: CfgConfig = cfg_set_link(c2, "server", "right", "client")?;
+    return cfg_set_link(c3, "client", "left", "server");
+}
+
+fn t_version() -> Result<bool, string> {
+    check(sess_check_version(1)? == 1, "major 1 accepted")?;
+    let bad: Result<int, string> = sess_check_version(2);
+    let want_bad: Result<int, string> = Err("incompatible major version: 2");
+    check(bad == want_bad, "major 2 rejected")?;
+    return Ok(true);
+}
+
+fn t_route() -> Result<bool, string> {
+    let cfg: CfgConfig = demo_cfg()?;
+    check(sess_route(cfg, "server", "right") == "client", "route right")?;
+    check(sess_route(cfg, "client", "left") == "server", "route left")?;
+    check(sess_route(cfg, "server", "up") == "server", "no link stays")?;
+    check(sess_route(cfg, "ghost", "right") == "ghost", "unknown stays")?;
+    return Ok(true);
+}
+
+fn t_dispatch() -> Result<bool, string> {
+    check(sess_dispatch("DKDN") == "input-key", "key dispatch")?;
+    check(sess_dispatch("DKRP") == "input-key", "repeat dispatch")?;
+    check(sess_dispatch("DMDN") == "input-button", "button dispatch")?;
+    check(sess_dispatch("DMMV") == "input-move", "move dispatch")?;
+    check(sess_dispatch("DMRM") == "input-move", "rel dispatch")?;
+    check(sess_dispatch("DMWM") == "input-wheel", "wheel dispatch")?;
+    check(sess_dispatch("DCLP") == "clipboard", "clip dispatch")?;
+    check(sess_dispatch("CCLP") == "clipboard", "grab dispatch")?;
+    check(sess_dispatch("DFTR") == "file", "file dispatch")?;
+    check(sess_dispatch("DDRG") == "file", "drag dispatch")?;
+    check(sess_dispatch("CINN") == "session", "enter dispatch")?;
+    check(sess_dispatch("DINF") == "session", "info dispatch")?;
+    check(sess_dispatch("QINF") == "session", "query dispatch")?;
+    check(sess_dispatch("CALV") == "keepalive", "keepalive dispatch")?;
+    check(sess_dispatch("CNOP") == "keepalive", "noop dispatch")?;
+    check(sess_dispatch("EICV") == "error", "error dispatch")?;
+    check(sess_dispatch("EBAD") == "error", "bad dispatch")?;
+    check(sess_dispatch("CBYE") == "close", "close dispatch")?;
+    check(sess_dispatch("ZZZZ") == "unknown", "unknown dispatch")?;
+    return Ok(true);
+}
+
+fn t_keepalive() -> Result<bool, string> {
+    check(sess_keepalive_due(1000, 4000, 3000), "due at interval")?;
+    check(!sess_keepalive_due(1000, 2000, 3000), "not due early")?;
+    check(!sess_keepalive_due(1000, 4000, 0), "disabled never due")?;
+    check(sess_keepalive_dead(3), "three misses dead")?;
+    check(!sess_keepalive_dead(2), "two misses alive")?;
+    return Ok(true);
+}
+
+fn main() -> int {
+    let want: Result<bool, string> = Ok(true);
+    let mut failures: int = 0;
+    let r0: Result<bool, string> = t_version();
+    if r0 != want {
+        println(r0);
+        failures = failures + 1;
+    }
+    let r1: Result<bool, string> = t_route();
+    if r1 != want {
+        println(r1);
+        failures = failures + 1;
+    }
+    let r2: Result<bool, string> = t_dispatch();
+    if r2 != want {
+        println(r2);
+        failures = failures + 1;
+    }
+    let r3: Result<bool, string> = t_keepalive();
+    if r3 != want {
+        println(r3);
+        failures = failures + 1;
+    }
+    if failures != 0 {
+        return 1;
+    }
+    println("session tests passed");
+    return 0;
+}

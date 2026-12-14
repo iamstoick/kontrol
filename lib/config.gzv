@@ -1,0 +1,304 @@
+import "gzv.std/strings.gzv";
+
+import "protocol.gzv";
+
+struct CfgNeighbor { left: string, right: string, up: string, down: string }
+
+struct CfgScreen { name: string, nb: CfgNeighbor }
+
+struct CfgAlias { alias: string, target: string }
+
+struct CfgOption { id: string, value: int }
+
+struct CfgConfig { screens: Array<CfgScreen>, aliases: Array<CfgAlias>, options: Array<CfgOption> }
+
+/// Empty configuration.
+fn cfg_empty() -> CfgConfig {
+    let screens: Array<CfgScreen> = [];
+    let aliases: Array<CfgAlias> = [];
+    let options: Array<CfgOption> = [];
+    return CfgConfig { screens: screens, aliases: aliases, options: options };
+}
+
+fn cfg_blank_nb() -> CfgNeighbor {
+    return CfgNeighbor { left: "", right: "", up: "", down: "" };
+}
+
+fn cfg_has_screen(cfg: CfgConfig, name: string) -> bool {
+    for s in cfg.screens {
+        if s.name == name {
+            return true;
+        } else {
+        }
+    }
+    return false;
+}
+
+fn cfg_good_dir(dir: string) -> bool {
+    return dir == "left" || dir == "right" || dir == "up" || dir == "down";
+}
+
+/// Add a screen. Duplicate names (or clashes with aliases) are `Err`.
+fn cfg_add_screen(cfg: CfgConfig, name: string) -> Result<CfgConfig, string> {
+    if len(name) == 0 {
+        return Err("empty screen name");
+    }
+    if cfg_has_screen(cfg, name) {
+        return Err("duplicate screen: " + name);
+    }
+    for a in cfg.aliases {
+        if a.alias == name || a.target == name {
+            return Err("screen clashes with alias: " + name);
+        } else {
+        }
+    }
+    let mut screens: Array<CfgScreen> = [];
+    for s in cfg.screens {
+        push(screens, s);
+    }
+    push(screens, CfgScreen { name: name, nb: cfg_blank_nb() });
+    return Ok(CfgConfig { screens: screens, aliases: cfg.aliases, options: cfg.options });
+}
+
+/// Add an alias for a known screen.
+fn cfg_add_alias(cfg: CfgConfig, alias: string, target: string) -> Result<CfgConfig, string> {
+    if len(alias) == 0 || len(target) == 0 {
+        return Err("empty alias or target");
+    }
+    if !cfg_has_screen(cfg, target) {
+        return Err("alias target unknown: " + target);
+    }
+    for a in cfg.aliases {
+        if a.alias == alias {
+            return Err("duplicate alias: " + alias);
+        } else {
+        }
+    }
+    if cfg_has_screen(cfg, alias) {
+        return Err("alias clashes with screen: " + alias);
+    }
+    let mut aliases: Array<CfgAlias> = [];
+    for a in cfg.aliases {
+        push(aliases, a);
+    }
+    push(aliases, CfgAlias { alias: alias, target: target });
+    return Ok(CfgConfig { screens: cfg.screens, aliases: aliases, options: cfg.options });
+}
+
+/// Link `from` toward `dir` to `to` (`to` may be defined later).
+fn cfg_set_link(cfg: CfgConfig, from: string, dir: string, to: string) -> Result<CfgConfig, string> {
+    if !cfg_has_screen(cfg, from) {
+        return Err("link source unknown: " + from);
+    }
+    if !cfg_good_dir(dir) {
+        return Err("bad direction: " + dir);
+    }
+    if len(to) == 0 {
+        return Err("empty link target");
+    }
+    let mut screens: Array<CfgScreen> = [];
+    for s in cfg.screens {
+        if s.name == from {
+            let mut nb: CfgNeighbor = s.nb;
+            if dir == "left" {
+                nb = CfgNeighbor { left: to, right: nb.right, up: nb.up, down: nb.down };
+            } else if dir == "right" {
+                nb = CfgNeighbor { left: nb.left, right: to, up: nb.up, down: nb.down };
+            } else if dir == "up" {
+                nb = CfgNeighbor { left: nb.left, right: nb.right, up: to, down: nb.down };
+            } else {
+                nb = CfgNeighbor { left: nb.left, right: nb.right, up: nb.up, down: to };
+            }
+            push(screens, CfgScreen { name: s.name, nb: nb });
+        } else {
+            push(screens, s);
+        }
+    }
+    return Ok(CfgConfig { screens: screens, aliases: cfg.aliases, options: cfg.options });
+}
+
+/// Set (or replace) an option by its 4-letter id.
+fn cfg_set_option(cfg: CfgConfig, id: string, value: int) -> Result<CfgConfig, string> {
+    if !proto_valid_code(id) {
+        return Err("bad option id: " + id);
+    }
+    let mut options: Array<CfgOption> = [];
+    let mut seen: bool = false;
+    for o in cfg.options {
+        if o.id == id {
+            push(options, CfgOption { id: id, value: value });
+            seen = true;
+        } else {
+            push(options, o);
+        }
+    }
+    if !seen {
+        push(options, CfgOption { id: id, value: value });
+    }
+    return Ok(CfgConfig { screens: cfg.screens, aliases: cfg.aliases, options: options });
+}
+
+/// Canonical name: the screen itself, its alias target, else `""`.
+fn cfg_canonical(cfg: CfgConfig, name: string) -> string {
+    if cfg_has_screen(cfg, name) {
+        return name;
+    }
+    for a in cfg.aliases {
+        if a.alias == name {
+            return a.target;
+        } else {
+        }
+    }
+    return "";
+}
+
+/// Neighbor of `name` toward `dir` (`""` when none).
+fn cfg_neighbor(cfg: CfgConfig, name: string, dir: string) -> string {
+    let canon: string = cfg_canonical(cfg, name);
+    if canon == "" {
+        return "";
+    }
+    for s in cfg.screens {
+        if s.name == canon {
+            if dir == "left" {
+                return s.nb.left;
+            } else if dir == "right" {
+                return s.nb.right;
+            } else if dir == "up" {
+                return s.nb.up;
+            } else if dir == "down" {
+                return s.nb.down;
+            } else {
+                return "";
+            }
+        } else {
+        }
+    }
+    return "";
+}
+
+/// Option value, or `dflt` when unset.
+fn cfg_get_option(cfg: CfgConfig, id: string, dflt: int) -> int {
+    for o in cfg.options {
+        if o.id == id {
+            return o.value;
+        } else {
+        }
+    }
+    return dflt;
+}
+
+/// Every link target must resolve; at least one screen is required.
+fn cfg_validate(cfg: CfgConfig) -> Result<CfgConfig, string> {
+    if len(cfg.screens) == 0 {
+        return Err("no screens configured");
+    }
+    for s in cfg.screens {
+        let dirs: Array<string> = [s.nb.left, s.nb.right, s.nb.up, s.nb.down];
+        for t in dirs {
+            if t != "" && cfg_canonical(cfg, t) == "" {
+                return Err("link target unknown: " + t);
+            } else {
+            }
+        }
+    }
+    return Ok(cfg);
+}
+
+fn cfg_parse_int(s: string) -> Result<int, string> {
+    if len(s) == 0 {
+        return Err("empty integer");
+    }
+    let digits: string = "0123456789";
+    let chars: Array<string> = split(s, "");
+    let mut i: int = 0;
+    let mut neg: bool = false;
+    if chars[0] == "-" {
+        neg = true;
+        i = 1;
+    }
+    if i >= len(chars) {
+        return Err("bad integer: " + s);
+    }
+    let mut v: int = 0;
+    while i < len(chars) {
+        let mut ok: bool = false;
+        for d in split(digits, "") {
+            if chars[i] == d {
+                ok = true;
+            } else {
+            }
+        }
+        if !ok {
+            return Err("bad integer: " + s);
+        }
+        v = v * 10 + cfg_digit_val(chars[i]);
+        i = i + 1;
+    }
+    if neg {
+        return Ok(0 - v);
+    }
+    return Ok(v);
+}
+
+fn cfg_digit_val(c: string) -> int {
+    let digits: string = "0123456789";
+    let mut i: int = 0;
+    while i < len(digits) {
+        if char_at(digits, i) == c {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn cfg_words(line: string) -> Array<string> {
+    let mut out: Array<string> = [];
+    for w in split(line, " ") {
+        if !is_empty(w) {
+            push(out, w);
+        } else {
+        }
+    }
+    return out;
+}
+
+/// Parse the text format documented at the top of this file.
+fn cfg_parse(text: string) -> Result<CfgConfig, string> {
+    let mut cfg: CfgConfig = cfg_empty();
+    for raw in split(text, "\n") {
+        let line: string = trim(raw);
+        if is_empty(line) {
+            continue;
+        }
+        if starts_with(line, "#") {
+            continue;
+        }
+        let w: Array<string> = cfg_words(line);
+        if w[0] == "screen" {
+            if len(w) != 2 {
+                return Err("bad screen line: " + line);
+            }
+            cfg = cfg_add_screen(cfg, w[1])?;
+        } else if w[0] == "link" {
+            if len(w) != 4 {
+                return Err("bad link line: " + line);
+            }
+            cfg = cfg_set_link(cfg, w[1], w[2], w[3])?;
+        } else if w[0] == "alias" {
+            if len(w) != 3 {
+                return Err("bad alias line: " + line);
+            }
+            cfg = cfg_add_alias(cfg, w[1], w[2])?;
+        } else if w[0] == "option" {
+            if len(w) != 3 {
+                return Err("bad option line: " + line);
+            }
+            cfg = cfg_set_option(cfg, w[1], cfg_parse_int(w[2])?)?;
+        } else {
+            return Err("unknown config line: " + line);
+        }
+    }
+    return cfg_validate(cfg);
+}

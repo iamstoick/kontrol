@@ -1,0 +1,242 @@
+import "gzv.std/strings.gzv";
+
+import "gzv.std/bytes.gzv";
+
+import "protocol.gzv";
+
+struct ClipMsg { id: int, seq: int, mark: int, data: Array<int> }
+
+struct ClipState { id: int, seq: int, expected: int, buf: Array<int>, done: bool }
+
+struct FileMsg { mark: int, data: Array<int> }
+
+struct FileState { expected: int, buf: Array<int>, done: bool }
+
+struct DragMsg { count: int, paths: string }
+
+fn clip_mark_start() -> int {
+    return 1;
+}
+
+fn clip_mark_chunk() -> int {
+    return 2;
+}
+
+fn clip_mark_end() -> int {
+    return 3;
+}
+
+fn clip_id_clipboard() -> int {
+    return 0;
+}
+
+fn clip_id_selection() -> int {
+    return 1;
+}
+
+/// `CCLP`: grab a clipboard (id + sequence number).
+fn clip_enc_grab(id: int, seq: int) -> Result<Array<int>, string> {
+    if id != clip_id_clipboard() && id != clip_id_selection() {
+        return Err("bad clipboard id: " + to_string(id));
+    }
+    let body: Array<int> = bytes_concat(proto_put_u8(id)?, proto_put_u32(seq)?);
+    return proto_msg("CCLP", body);
+}
+
+fn clip_dec_grab(payload: Array<int>) -> Result<ClipMsg, string> {
+    let body: Array<int> = proto_expect(payload, "CCLP")?;
+    if len(body) != 5 {
+        return Err("bad CCLP length");
+    }
+    let none: Array<int> = [];
+    return Ok(ClipMsg { id: body[0], seq: bytes_u32be(body, 1), mark: 0, data: none });
+}
+
+/// `DCLP`: clipboard data chunk (id + seq + mark + raw bytes).
+fn clip_enc_data(id: int, seq: int, mark: int, data: Array<int>) -> Result<Array<int>, string> {
+    if id != clip_id_clipboard() && id != clip_id_selection() {
+        return Err("bad clipboard id: " + to_string(id));
+    }
+    if mark < 1 || mark > 3 {
+        return Err("bad clipboard mark: " + to_string(mark));
+    }
+    if !bytes_is_valid(data) {
+        return Err("clipboard bytes out of range");
+    }
+    let b0: Array<int> = bytes_concat(proto_put_u8(id)?, proto_put_u32(seq)?);
+    let b1: Array<int> = bytes_concat(b0, proto_put_u8(mark)?);
+    let body: Array<int> = bytes_concat(b1, data);
+    return proto_msg("DCLP", body);
+}
+
+/// Start chunk: the payload is the decimal size (`"5"` for 5 bytes).
+fn clip_enc_start(id: int, seq: int, size: int) -> Result<Array<int>, string> {
+    if size < 0 {
+        return Err("negative clipboard size");
+    }
+    let text: Array<int> = proto_ascii_bytes(to_string(size))?;
+    return clip_enc_data(id, seq, clip_mark_start(), text);
+}
+
+fn clip_enc_chunk(id: int, seq: int, data: Array<int>) -> Result<Array<int>, string> {
+    return clip_enc_data(id, seq, clip_mark_chunk(), data);
+}
+
+fn clip_enc_end(id: int, seq: int) -> Result<Array<int>, string> {
+    let empty: Array<int> = [];
+    return clip_enc_data(id, seq, clip_mark_end(), empty);
+}
+
+fn clip_dec_data(payload: Array<int>) -> Result<ClipMsg, string> {
+    let body: Array<int> = proto_expect(payload, "DCLP")?;
+    if len(body) < 6 {
+        return Err("bad DCLP length");
+    }
+    let id: int = body[0];
+    let seq: int = bytes_u32be(body, 1);
+    let mark: int = body[5];
+    let data: Array<int> = bytes_slice(body, 6, len(body));
+    return Ok(ClipMsg { id: id, seq: seq, mark: mark, data: data });
+}
+
+/// Raw data chunk bytes to ASCII text (loud `Err` past ASCII).
+fn clip_text(msg: ClipMsg) -> Result<string, string> {
+    return proto_ascii_string(msg.data);
+}
+
+/// Fresh reassembly state; `expected` is -1 until `start` arrives.
+fn clip_begin(id: int, seq: int) -> ClipState {
+    let empty: Array<int> = [];
+    return ClipState { id: id, seq: seq, expected: -1, buf: empty, done: false };
+}
+
+fn clip_parse_size(s: string) -> Result<int, string> {
+    if len(s) == 0 {
+        return Err("empty clipboard size");
+    }
+    let digits: string = "0123456789";
+    let mut v: int = 0;
+    for c in split(s, "") {
+        let mut ok: bool = false;
+        for d in split(digits, "") {
+            if c == d {
+                ok = true;
+            } else {
+            }
+        }
+        if !ok {
+            return Err("bad clipboard size digit");
+        }
+        v = v * 10 + proto_digit_val(c);
+    }
+    return Ok(v);
+}
+
+fn proto_digit_val(c: string) -> int {
+    let digits: string = "0123456789";
+    let mut i: int = 0;
+    while i < len(digits) {
+        if char_at(digits, i) == c {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+/// Feed one `DCLP` message; returns the updated state.
+fn clip_feed(st: ClipState, msg: ClipMsg) -> Result<ClipState, string> {
+    if msg.id != st.id || msg.seq != st.seq {
+        return Err("clipboard id/seq mismatch");
+    }
+    if msg.mark == clip_mark_start() {
+        let size: int = clip_parse_size(proto_ascii_string(msg.data)?)?;
+        let fresh: Array<int> = [];
+        return Ok(ClipState { id: st.id, seq: st.seq, expected: size, buf: fresh, done: false });
+    }
+    if st.expected < 0 {
+        return Err("clipboard chunk before start");
+    }
+    if msg.mark == clip_mark_chunk() {
+        let buf: Array<int> = bytes_concat(st.buf, msg.data);
+        return Ok(ClipState { id: st.id, seq: st.seq, expected: st.expected, buf: buf, done: false });
+    }
+    if msg.mark == clip_mark_end() {
+        if len(st.buf) != st.expected {
+            return Err("clipboard size mismatch on end");
+        }
+        return Ok(ClipState { id: st.id, seq: st.seq, expected: st.expected, buf: st.buf, done: true });
+    }
+    return Err("bad clipboard mark");
+}
+
+/// `DFTR`: file transfer (mark + raw bytes; start carries size text).
+fn clip_enc_file(mark: int, data: Array<int>) -> Result<Array<int>, string> {
+    if mark < 1 || mark > 3 {
+        return Err("bad file mark: " + to_string(mark));
+    }
+    if !bytes_is_valid(data) {
+        return Err("file bytes out of range");
+    }
+    let body: Array<int> = bytes_concat(proto_put_u8(mark)?, data);
+    return proto_msg("DFTR", body);
+}
+
+fn clip_enc_file_start(size: int) -> Result<Array<int>, string> {
+    if size < 0 {
+        return Err("negative file size");
+    }
+    return clip_enc_file(clip_mark_start(), proto_ascii_bytes(to_string(size))?);
+}
+
+fn clip_dec_file(payload: Array<int>) -> Result<FileMsg, string> {
+    let body: Array<int> = proto_expect(payload, "DFTR")?;
+    if len(body) < 1 {
+        return Err("bad DFTR length");
+    }
+    return Ok(FileMsg { mark: body[0], data: bytes_slice(body, 1, len(body)) });
+}
+
+/// Fresh file reassembly state.
+fn file_begin() -> FileState {
+    let empty: Array<int> = [];
+    return FileState { expected: -1, buf: empty, done: false };
+}
+
+fn file_feed(st: FileState, msg: FileMsg) -> Result<FileState, string> {
+    if msg.mark == clip_mark_start() {
+        let size: int = clip_parse_size(proto_ascii_string(msg.data)?)?;
+        let empty: Array<int> = [];
+        return Ok(FileState { expected: size, buf: empty, done: false });
+    }
+    if st.expected < 0 {
+        return Err("file chunk before start");
+    }
+    if msg.mark == clip_mark_chunk() {
+        let buf: Array<int> = bytes_concat(st.buf, msg.data);
+        return Ok(FileState { expected: st.expected, buf: buf, done: false });
+    }
+    if msg.mark == clip_mark_end() {
+        if len(st.buf) != st.expected {
+            return Err("file size mismatch on end");
+        }
+        return Ok(FileState { expected: st.expected, buf: st.buf, done: true });
+    }
+    return Err("bad file mark");
+}
+
+/// `DDRG`: drag info (object count + path text).
+fn clip_enc_drag(count: int, paths: string) -> Result<Array<int>, string> {
+    let body: Array<int> = bytes_concat(proto_put_u16(count)?, proto_ascii_bytes(paths)?);
+    return proto_msg("DDRG", body);
+}
+
+fn clip_dec_drag(payload: Array<int>) -> Result<DragMsg, string> {
+    let body: Array<int> = proto_expect(payload, "DDRG")?;
+    if len(body) < 2 {
+        return Err("bad DDRG length");
+    }
+    let count: int = bytes_u16be(body, 0);
+    let paths: string = proto_ascii_string(bytes_slice(body, 2, len(body)))?;
+    return Ok(DragMsg { count: count, paths: paths });
+}
