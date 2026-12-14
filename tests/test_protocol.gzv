@@ -14,6 +14,8 @@ fn t_hello() -> Result<bool, string> {
     let h: ProtoHello = proto_hello_decode(golden)?;
     check(h.major == 1 && h.minor == 6, "hello fields")?;
     let back: Array<int> = proto_hello_back_encode(1, 6, "toto-client")?;
+    let golden_back: Array<int> = [66, 97, 114, 114, 105, 101, 114, 0, 1, 0, 6, 0, 0, 0, 11, 116, 111, 116, 111, 45, 99, 108, 105, 101, 110, 116];
+    check(back == golden_back, "hello-back bytes")?;
     let hb: ProtoHelloBack = proto_hello_back_decode(back)?;
     check(hb.name == "toto-client" && hb.major == 1 && hb.minor == 6, "hello-back fields")?;
     return Ok(true);

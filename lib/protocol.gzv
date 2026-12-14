@@ -245,14 +245,16 @@ fn proto_hello_decode(data: Array<int>) -> Result<ProtoHello, string> {
     return Ok(ProtoHello { major: major, minor: minor });
 }
 
-/// Client greeting: hello + screen-name bytes (raw, at most 1024).
+/// Client greeting: hello + u32 name length + screen-name bytes
+/// (`Barrier%2i%2i%s`; `%s` is length-prefixed on the wire).
+/// Total at most 1024 bytes, like `kMaxHelloLength`.
 fn proto_hello_back_encode(major: int, minor: int, name: string) -> Result<Array<int>, string> {
     if len(name) == 0 {
         return Err("empty screen name");
     }
     let hello: Array<int> = proto_hello_encode(major, minor)?;
-    let tail: Array<int> = proto_ascii_bytes(name)?;
-    let out: Array<int> = bytes_concat(hello, tail);
+    let raw: Array<int> = proto_ascii_bytes(name)?;
+    let out: Array<int> = bytes_concat(hello, bytes_concat(proto_put_u32(len(raw))?, raw));
     if len(out) > proto_max_hello() {
         return Err("hello-back exceeds max length");
     }
@@ -263,11 +265,15 @@ fn proto_hello_back_decode(data: Array<int>) -> Result<ProtoHelloBack, string> {
     if len(data) > proto_max_hello() {
         return Err("hello-back exceeds max length");
     }
-    if len(data) < 12 {
+    if len(data) < 15 {
         return Err("hello-back too short for a name");
     }
     let hello: ProtoHello = proto_hello_decode(bytes_slice(data, 0, 11))?;
-    let name: string = proto_ascii_string(bytes_slice(data, 11, len(data)))?;
+    let nlen: int = bytes_u32be(data, 11);
+    if 15 + nlen != len(data) {
+        return Err("hello-back length mismatch");
+    }
+    let name: string = proto_ascii_string(bytes_slice(data, 15, len(data)))?;
     if len(name) == 0 {
         return Err("empty screen name");
     }

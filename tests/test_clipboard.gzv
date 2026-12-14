@@ -14,6 +14,8 @@ fn t_grab() -> Result<bool, string> {
     let bad: Result<Array<int>, string> = clip_enc_grab(7, 9);
     let want_bad: Result<Array<int>, string> = Err("bad clipboard id: 7");
     check(bad == want_bad, "bad grab id loud")?;
+    let golden_chunk: Array<int> = [68, 67, 76, 80, 0, 0, 0, 0, 7, 2, 0, 0, 0, 2, 104, 105];
+    check(clip_enc_chunk(0, 7, [104, 105])? == golden_chunk, "DCLP bytes")?;
     return Ok(true);
 }
 
@@ -52,7 +54,7 @@ fn t_clip_errors() -> Result<bool, string> {
     let over: Result<ClipState, string> = clip_feed(st, fin);
     let want_over: Result<ClipState, string> = Err("clipboard size mismatch on end");
     check(over == want_over, "size mismatch loud")?;
-    let wired: Array<int> = [68, 67, 76, 80, 0, 0, 0, 0, 7, 2, 200];
+    let wired: Array<int> = [68, 67, 76, 80, 0, 0, 0, 0, 7, 2, 0, 0, 0, 1, 200];
     let nonascii: ClipMsg = clip_dec_data(wired)?;
     let got_text: Result<string, string> = clip_text(nonascii);
     let want_text: Result<string, string> = Err("non-ASCII byte in protocol payload");
@@ -71,8 +73,12 @@ fn t_file_drag() -> Result<bool, string> {
     let f2: FileMsg = clip_dec_file(clip_enc_file(clip_mark_end(), empty)?)?;
     fst = file_feed(fst, f2)?;
     check(fst.done && fst.buf == abc, "file flow")?;
+    let golden_file: Array<int> = [68, 70, 84, 82, 2, 0, 0, 0, 3, 97, 98, 99];
+    check(clip_enc_file(clip_mark_chunk(), abc)? == golden_file, "DFTR bytes")?;
     let d: DragMsg = clip_dec_drag(clip_enc_drag(2, "a/b")?)?;
     check(d.count == 2 && d.paths == "a/b", "drag round-trip")?;
+    let golden_drag: Array<int> = [68, 68, 82, 71, 0, 2, 0, 0, 0, 3, 97, 47, 98];
+    check(clip_enc_drag(2, "a/b")? == golden_drag, "DDRG bytes")?;
     return Ok(true);
 }
 

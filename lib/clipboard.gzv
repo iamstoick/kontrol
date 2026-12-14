@@ -52,7 +52,7 @@ fn clip_dec_grab(payload: Array<int>) -> Result<ClipMsg, string> {
     return Ok(ClipMsg { id: body[0], seq: bytes_u32be(body, 1), mark: 0, data: none });
 }
 
-/// `DCLP`: clipboard data chunk (id + seq + mark + raw bytes).
+/// `DCLP`: clipboard data chunk (id + seq + mark + u32 length + bytes).
 fn clip_enc_data(id: int, seq: int, mark: int, data: Array<int>) -> Result<Array<int>, string> {
     if id != clip_id_clipboard() && id != clip_id_selection() {
         return Err("bad clipboard id: " + to_string(id));
@@ -65,7 +65,8 @@ fn clip_enc_data(id: int, seq: int, mark: int, data: Array<int>) -> Result<Array
     }
     let b0: Array<int> = bytes_concat(proto_put_u8(id)?, proto_put_u32(seq)?);
     let b1: Array<int> = bytes_concat(b0, proto_put_u8(mark)?);
-    let body: Array<int> = bytes_concat(b1, data);
+    let b2: Array<int> = bytes_concat(b1, proto_put_u32(len(data))?);
+    let body: Array<int> = bytes_concat(b2, data);
     return proto_msg("DCLP", body);
 }
 
@@ -89,13 +90,17 @@ fn clip_enc_end(id: int, seq: int) -> Result<Array<int>, string> {
 
 fn clip_dec_data(payload: Array<int>) -> Result<ClipMsg, string> {
     let body: Array<int> = proto_expect(payload, "DCLP")?;
-    if len(body) < 6 {
+    if len(body) < 10 {
         return Err("bad DCLP length");
     }
     let id: int = body[0];
     let seq: int = bytes_u32be(body, 1);
     let mark: int = body[5];
-    let data: Array<int> = bytes_slice(body, 6, len(body));
+    let dlen: int = bytes_u32be(body, 6);
+    if 10 + dlen != len(body) {
+        return Err("bad DCLP data length");
+    }
+    let data: Array<int> = bytes_slice(body, 10, len(body));
     return Ok(ClipMsg { id: id, seq: seq, mark: mark, data: data });
 }
 
@@ -170,7 +175,7 @@ fn clip_feed(st: ClipState, msg: ClipMsg) -> Result<ClipState, string> {
     return Err("bad clipboard mark");
 }
 
-/// `DFTR`: file transfer (mark + raw bytes; start carries size text).
+/// `DFTR`: file transfer (mark + u32 length + bytes).
 fn clip_enc_file(mark: int, data: Array<int>) -> Result<Array<int>, string> {
     if mark < 1 || mark > 3 {
         return Err("bad file mark: " + to_string(mark));
@@ -178,7 +183,7 @@ fn clip_enc_file(mark: int, data: Array<int>) -> Result<Array<int>, string> {
     if !bytes_is_valid(data) {
         return Err("file bytes out of range");
     }
-    let body: Array<int> = bytes_concat(proto_put_u8(mark)?, data);
+    let body: Array<int> = bytes_concat(proto_put_u8(mark)?, bytes_concat(proto_put_u32(len(data))?, data));
     return proto_msg("DFTR", body);
 }
 
@@ -191,10 +196,14 @@ fn clip_enc_file_start(size: int) -> Result<Array<int>, string> {
 
 fn clip_dec_file(payload: Array<int>) -> Result<FileMsg, string> {
     let body: Array<int> = proto_expect(payload, "DFTR")?;
-    if len(body) < 1 {
+    if len(body) < 5 {
         return Err("bad DFTR length");
     }
-    return Ok(FileMsg { mark: body[0], data: bytes_slice(body, 1, len(body)) });
+    let dlen: int = bytes_u32be(body, 1);
+    if 5 + dlen != len(body) {
+        return Err("bad DFTR data length");
+    }
+    return Ok(FileMsg { mark: body[0], data: bytes_slice(body, 5, len(body)) });
 }
 
 /// Fresh file reassembly state.
@@ -225,18 +234,23 @@ fn file_feed(st: FileState, msg: FileMsg) -> Result<FileState, string> {
     return Err("bad file mark");
 }
 
-/// `DDRG`: drag info (object count + path text).
+/// `DDRG`: drag info (object count + u32 length + path text).
 fn clip_enc_drag(count: int, paths: string) -> Result<Array<int>, string> {
-    let body: Array<int> = bytes_concat(proto_put_u16(count)?, proto_ascii_bytes(paths)?);
+    let raw: Array<int> = proto_ascii_bytes(paths)?;
+    let body: Array<int> = bytes_concat(proto_put_u16(count)?, bytes_concat(proto_put_u32(len(raw))?, raw));
     return proto_msg("DDRG", body);
 }
 
 fn clip_dec_drag(payload: Array<int>) -> Result<DragMsg, string> {
     let body: Array<int> = proto_expect(payload, "DDRG")?;
-    if len(body) < 2 {
+    if len(body) < 6 {
         return Err("bad DDRG length");
     }
     let count: int = bytes_u16be(body, 0);
-    let paths: string = proto_ascii_string(bytes_slice(body, 2, len(body)))?;
+    let dlen: int = bytes_u32be(body, 2);
+    if 6 + dlen != len(body) {
+        return Err("bad DDRG data length");
+    }
+    let paths: string = proto_ascii_string(bytes_slice(body, 6, len(body)))?;
     return Ok(DragMsg { count: count, paths: paths });
 }

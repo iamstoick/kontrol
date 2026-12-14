@@ -117,17 +117,19 @@ Expected results per OS:
 | `toto run main.gzv` | loopback demo on 127.0.0.1:24800 | loopback demo on 127.0.0.1:24800 | not supported (same unix-only net runtime) |
 | `toto lint` / `toto fmt` | clean | clean | clean |
 
-`toto run` prints (exact first lines):
+`toto run` prints (verified transcript):
 
 ```text
-PROTO-OK
-served: toto-client
+Ok(PROTO-OK)
 hello: 1.6
-Ok("CLIENT-OK")
+served: toto-client
+Ok(SERVE-OK)
+Ok(CLIENT-OK)
+adapter: null
+platform adapters: ...
 ```
 
-then the server-side keepalive result, `adapter: null`, and the
-adapter contract. Exit code is `0` only when every check passes.
+Exit code is `0` only when every check passes.
 
 ## API sketch
 
@@ -165,9 +167,14 @@ let next: string = sess_route(cfg, active, "right");
 - **No GUI.** There is no Toto widget toolkit; server configuration
   is the line-based format in `lib/config.gzv`, not the Qt dialogs.
 - **Byte order normalized.** Multi-byte integers are big-endian
-  everywhere (`%2i`/`%4i` NBO). The one C++ path that `memcpy`s a
-  host-order sequence number into clipboard chunks is normalized to
-  big-endian here.
+  everywhere (`%2i`/`%4i` NBO). The one C++ path that stages a
+  host-order sequence number in clipboard chunks re-encodes it as
+  big-endian on the wire here, matching `ProtocolUtil::writef`.
+- **`%s` is length-prefixed.** Every `%s` field (the hello-back
+  screen name, `DCLP`/`DFTR` data, `DDRG` paths) travels as a u32
+  big-endian length plus raw bytes — there are no delimiters, so
+  receivers read exact lengths and can never over- or under-read
+  into the next message.
 - **ASCII text.** Toto cannot mint non-ASCII strings (no `chr`
   builtin), so screen names, config text, drag paths, and the
   text-form clipboard helpers are ASCII-only and fail loudly

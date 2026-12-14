@@ -64,8 +64,14 @@ fn sess_server_handshake(listener: int, name: string, cfg: CfgConfig) -> Result<
     let fixed: Array<int> = sess_recv_exact(conn, 11)?;
     let probe: ProtoHello = proto_hello_decode(fixed)?;
     sess_check_version(probe.major)?;
-    let rest: Array<int> = net_recv(conn, proto_max_hello() - 11)?;
-    let back: ProtoHelloBack = proto_hello_back_decode(bytes_concat(fixed, rest))?;
+    let nlen_raw: Array<int> = sess_recv_exact(conn, 4)?;
+    let nlen: int = bytes_u32be(nlen_raw, 0);
+    if 15 + nlen > proto_max_hello() {
+        net_close(conn)?;
+        return Err("hello-back exceeds max length");
+    }
+    let name_raw: Array<int> = sess_recv_exact(conn, nlen)?;
+    let back: ProtoHelloBack = proto_hello_back_decode(bytes_concat(fixed, bytes_concat(nlen_raw, name_raw)))?;
     sess_check_version(back.major)?;
     if back.minor > proto_minor() {
     }
