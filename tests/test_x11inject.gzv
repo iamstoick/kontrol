@@ -1,0 +1,93 @@
+import "../lib/x11inject.gzv";
+
+import "../lib/platform.gzv";
+
+fn check(cond: bool, msg: string) -> Result<bool, string> {
+    if cond {
+        return Ok(true);
+    } else {
+        return Err(msg);
+    }
+}
+
+fn t_keysym() -> Result<bool, string> {
+    check(xi_keysym_ascii(97)? == 97, "a keysym")?;
+    check(xi_keysym_ascii(32)? == 32, "space keysym")?;
+    check(xi_keysym_ascii(126)? == 126, "tilde keysym")?;
+    let lo: Result<int, string> = xi_keysym_ascii(31);
+    let want_lo: Result<int, string> = Err("x11: keysym needs printable ASCII byte");
+    check(lo == want_lo, "control loud")?;
+    let hi: Result<int, string> = xi_keysym_ascii(200);
+    let want_hi: Result<int, string> = Err("x11: keysym needs printable ASCII byte");
+    check(hi == want_hi, "non-ascii loud")?;
+    return Ok(true);
+}
+
+fn t_failures() -> Result<bool, string> {
+    let open: Result<int, string> = xi_open("toto-no-such-display-xyz:99");
+    let want_open: Result<int, string> = Err("x11: cannot open display `toto-no-such-display-xyz:99`");
+    check(open == want_open, "bogus display loud")?;
+    let shut: Result<int, string> = xi_close(57005);
+    let want_close: Result<int, string> = Err("x11: unknown display handle 57005");
+    check(shut == want_close, "unknown close loud")?;
+    let xtest: Result<int, string> = xi_has_xtest(57005);
+    check(xtest == want_close, "unknown xtest loud")?;
+    let checked: Result<int, string> = plat_x11_open("toto-no-such-display-xyz:99");
+    check(checked == want_open, "checked open loud")?;
+    let motion: Result<int, string> = xi_emit(57005, "mouse-move", 0, 0, 10, 10, "");
+    check(motion == want_close, "dead handle loud")?;
+    let wheel: Result<int, string> = xi_wheel(57005, 0, 0);
+    check(wheel == want_close, "dead wheel loud")?;
+    let rel: Result<int, string> = xi_emit(57005, "mouse-rel", 0, 0, 3, 4, "");
+    let want_rel: Result<int, string> = Err("x11: relative motion needs an absolute position (track it sender-side)");
+    check(rel == want_rel, "relative loud")?;
+    let kind: Result<int, string> = xi_emit(57005, "nope", 0, 0, 0, 0, "");
+    let want_kind: Result<int, string> = Err("x11: unknown event kind: nope");
+    check(kind == want_kind, "unknown kind loud")?;
+    let btn: Result<int, string> = xi_button(57005, 9, true);
+    let want_btn: Result<int, string> = Err("x11: button out of range 1-7");
+    check(btn == want_btn, "bad button loud")?;
+    let empty: Result<int, string> = xi_emit(57005, "key-down", 0, 0, 0, 0, "");
+    let want_empty: Result<int, string> = Err("x11: key needs a keycode or one ASCII char");
+    check(empty == want_empty, "empty key loud")?;
+    return Ok(true);
+}
+
+fn t_platform() -> Result<bool, string> {
+    let caps: PlatCaps = plat_x11_caps();
+    check(caps.name == "x11", "x11 caps name")?;
+    check(caps.can_inject, "x11 can inject")?;
+    check(!caps.can_capture, "x11 cannot capture")?;
+    let ev: PlatEvent = PlatEvent { kind: "mouse-move", key: 0, mask: 0, button: 0, x: 10, y: 10, text: "" };
+    let got: Result<int, string> = plat_x11_emit(57005, ev);
+    let want: Result<int, string> = Err("x11: unknown display handle 57005");
+    check(got == want, "platform emit loud")?;
+    let shut: Result<int, string> = plat_x11_close(57005);
+    check(shut == want, "platform close loud")?;
+    return Ok(true);
+}
+
+fn main() -> int {
+    let want: Result<bool, string> = Ok(true);
+    let mut failures: int = 0;
+    let r0: Result<bool, string> = t_keysym();
+    if r0 != want {
+        println(r0);
+        failures = failures + 1;
+    }
+    let r1: Result<bool, string> = t_failures();
+    if r1 != want {
+        println(r1);
+        failures = failures + 1;
+    }
+    let r2: Result<bool, string> = t_platform();
+    if r2 != want {
+        println(r2);
+        failures = failures + 1;
+    }
+    if failures != 0 {
+        return 1;
+    }
+    println("x11inject tests passed");
+    return 0;
+}

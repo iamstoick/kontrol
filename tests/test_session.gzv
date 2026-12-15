@@ -1,5 +1,7 @@
 import "../lib/session.gzv";
 
+import "gzv.std/net.gzv";
+
 fn check(cond: bool, msg: string) -> Result<bool, string> {
     if cond {
         return Ok(true);
@@ -79,6 +81,25 @@ fn t_reconnect() -> Result<bool, string> {
     return Ok(true);
 }
 
+fn t_listen() -> Result<bool, string> {
+    let loopback: int = sess_listen(24951, false)?;
+    let c: int = net_tcp_connect("127.0.0.1", 24951)?;
+    let a: int = net_accept(loopback)?;
+    net_close(a)?;
+    net_close(c)?;
+    net_close(loopback)?;
+    let lan: int = sess_listen(24952, true)?;
+    let c2: int = net_tcp_connect("127.0.0.1", 24952)?;
+    let a2: int = net_accept(lan)?;
+    net_close(a2)?;
+    net_close(c2)?;
+    net_close(lan)?;
+    let bad: Result<int, string> = sess_listen(0, false);
+    let want_bad: Result<int, string> = Err("invalid port (want 1-65535)");
+    check(bad == want_bad, "bad port loud")?;
+    return Ok(true);
+}
+
 fn main() -> int {
     let want: Result<bool, string> = Ok(true);
     let mut failures: int = 0;
@@ -105,6 +126,11 @@ fn main() -> int {
     let r4: Result<bool, string> = t_reconnect();
     if r4 != want {
         println(r4);
+        failures = failures + 1;
+    }
+    let r5: Result<bool, string> = t_listen();
+    if r5 != want {
+        println(r5);
         failures = failures + 1;
     }
     if failures != 0 {

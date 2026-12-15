@@ -53,6 +53,18 @@ fn sess_recv_packet(conn: int) -> Result<Array<int>, string> {
     return Ok(body);
 }
 
+/// Listen for one peer: loopback by default, all interfaces when
+/// `lan` is set. The LAN bind is opt-in because the whole local
+/// network can connect to it — pair first and prefer the TLS
+/// handshake twins past the demo.
+fn sess_listen(port: int, lan: bool) -> Result<int, string> {
+    if lan {
+        return net_tcp_listen_any(port);
+    } else {
+    }
+    return net_tcp_listen(port);
+}
+
 /// Accept one client, run the server side of the handshake, and check
 /// the screen name against `cfg` (unknown names get `EUNK`, wrong
 /// major versions get `EICV`, then the connection closes).

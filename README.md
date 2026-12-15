@@ -22,12 +22,13 @@ Synergy 1.9). Kontrol keeps the protocol behavior; see
 | `lib/protocol.gzv` | greeting handshake, packet framing, all 1.6 message codecs |
 | `lib/clipboard.gzv` | clipboard grab/streaming, file transfer, drag info |
 | `lib/config.gzv` | screens, links, aliases, options, text-format parsing |
-| `lib/session.gzv` | handshake, framed send/recv, routing, keepalive, TLS twins, reconnect policy |
+| `lib/session.gzv` | handshake, framed send/recv, routing, keepalive, TLS twins, reconnect policy, loopback/LAN listen |
 | `lib/pairing.gzv` | first-connect pairing: fingerprints, `PAIR`/`PCFM`, verification |
 | `lib/v2frame.gzv` | opt-in v2 envelope: magic, version, flags, length, FNV-1 checksum |
 | `lib/doctor.gzv` | `kontrol.conf` diagnostics: one-sided/isolated/unreachable screens, unknown options |
-| `lib/mdns.gzv` | query-side mDNS: DNS query builder, response parser, loopback-verified discovery |
-| `lib/platform.gzv` | platform adapter seam + null adapter |
+| `lib/mdns.gzv` | mDNS: query builder, response parser, group join + announce, loopback-verified discovery |
+| `lib/platform.gzv` | platform adapter seam + null adapter + pure-Toto X11 inject path |
+| `lib/x11inject.gzv` | pure-Toto X11/XTEST injection: open, keysym map, key/button/motion/wheel replay |
 | `checkconf.gzv` | `toto run checkconf.gzv` validates `kontrol.conf` in the directory |
 | `kontrol.conf` | sample two-screen map matching the demo |
 | `host/adapter/` | C input adapter daemon (`kontrol-adapter.c`) + frame spec (`PROTOCOL.md`) |
@@ -112,7 +113,7 @@ so only part of this project runs there.
 
 ```sh
 git clone https://github.com/iamstoick/kontrol.git && cd kontrol
-toto test        # 9 suites: protocol, clipboard, config, session, pairing, v2frame, doctor, adapter, mdns
+toto test        # 10 suites: protocol, clipboard, config, session, pairing, v2frame, doctor, adapter, mdns, x11inject
 toto run main.gzv  # self-check, then a live server+client exchange
 toto lint main.gzv tests/test_protocol.gzv tests/test_clipboard.gzv \
   tests/test_config.gzv tests/test_session.gzv
@@ -123,7 +124,7 @@ Expected results per OS:
 
 | Command | Linux | macOS | Windows |
 | ------- | ----- | ----- | ------- |
-| `toto test` | 9 passed, 0 failed | 9 passed, 0 failed | protocol, clipboard, config, doctor, v2frame pass; session, pairing, adapter, mdns fail at check time (`E0301`: socket, TLS, and crypto FFI names are unix-only upstream) |
+| `toto test` | 10 passed, 0 failed | 9 passed, 0 failed (`x11inject` is Linux-only: the X11 runtime entry points exist only in Linux builds) | protocol, clipboard, config, doctor, v2frame pass; session, pairing, adapter, mdns, x11inject fail at check time (`E0301`: socket, X11, TLS, and crypto FFI names are unix-only upstream) |
 | `toto run main.gzv` | loopback demo on 127.0.0.1:24800 | loopback demo on 127.0.0.1:24800 | not supported (same unix-only net runtime) |
 | `toto lint` / `toto fmt` | clean | clean | clean |
 
@@ -136,7 +137,7 @@ served: toto-client
 Ok(SERVE-OK)
 Ok(CLIENT-OK)
 adapter: null
-platform adapters: ...
+platform adapters: capture polls local input into PlatEvent; inject replays DMDN/DMUP/DMMV/DMRM/DMWM/DKDN/DKUP via pure-Toto X11/XTEST (lib/x11inject.gzv) or host unsafe extern C shims (Win32 SendInput, CGEvent, Wayland portal); GUI stays host-side (no Toto widget toolkit)
 ```
 
 Exit code is `0` only when every check passes.
@@ -179,16 +180,20 @@ let cfg: CfgConfig = cfg_parse(read_file("kontrol.conf"))?;
 ```
 
 Hand the map, plus this machine's own screen name, to the session
-layer. It listens (loopback-only in pure Toto; see the porting
-notes), runs the greeting handshake, and rejects strangers itself:
-unknown names get `EUNK`, wrong major versions get `EICV`, then the
-connection closes:
+layer. It listens (loopback by default, LAN on opt-in), runs the
+greeting handshake, and rejects strangers itself: unknown names get
+`EUNK`, wrong major versions get `EICV`, then the connection closes:
 
 ```gzv
-let listener: int = net_tcp_listen(24800)?;
+let listener: int = sess_listen(24800, false)?;   // loopback (demo default)
+let lan: int = sess_listen(24800, true)?;         // 0.0.0.0: whole LAN can connect
 let acc: SessAccepted = sess_server_handshake(listener, "office-pc", cfg)?;
 // acc.peer is the validated client name; acc.conn carries the packets.
 ```
+
+The LAN bind is opt-in on purpose: it exposes the greeting to the
+whole local network, so pair first (`pair_offer` / `pair_accept`)
+and prefer the `sess_*_handshake_tls` twins past the demo.
 
 Route input with `sess_route(cfg, active, dir)` and keep one
 sequence counter per entry (`CINN`); periodic `CALV` both ways is
@@ -261,28 +266,34 @@ these two layers:
   stays the default for interop.
 - **UTF-8.** `clip_check_utf8` strictly validates clipboard and
   file bytes (overlongs, surrogates, and codepoints past U+10FFFF
-  are loud errors); multibyte text travels as validated bytes.
-  `clip_compress` / `clip_decompress` wrap payloads in gzip when
-  they compress well.
-- **Discovery.** `lib/mdns.gzv` builds queries and parses replies
-  in pure Toto (`mdns_send_query` / `mdns_recv_reply`); emission
-  to the multicast group is verified live. Only *advertising*
-  (joining `224.0.0.251`) still needs a runtime socket option —
-  see the upstream gaps below.
+  are loud errors); `clip_text_utf8` decodes validated bytes to
+  real text and `clip_enc_text` encodes it back
+  (`"caf\u{E9}"` round-trips). `clip_compress` / `clip_decompress`
+  wrap payloads in gzip when they compress well.
+- **Discovery.** `lib/mdns.gzv` queries, parses, joins
+  (`mdns_join`), and advertises (`mdns_enc_announce` /
+  `mdns_announce`: PTR + SRV + TXT + A to `224.0.0.251`) in pure
+  Toto; live multicast is verified on loopback. Bind with
+  `mdns_bind(true)` on a real LAN so group replies can reach the
+  socket. Confirm advertised fingerprints with `pair_verify`
+  before trusting a peer.
 
 ## Host adapters (what pure Toto cannot do)
 
-- **Wayland input.** Global capture/injection is forbidden by
-  design; it needs the InputCapture portal plus compositor-side
-  pieces — a host daemon implementing the `PlatEvent`/`PlatCaps`
-  contract in `lib/platform.gzv`. X11 (`XTEST`, shipped as
-  `host/adapter`), Win32 (`SendInput`), and macOS (`CGEvent`) are
-  the established shims for the same seam. The protocol core that
-  talks to the daemon over loopback lives in `lib/adapter.gzv`.
-- **Discovery fallback.** Query-side mDNS is pure Toto now; only
-  advertising needs a runtime socket option (below). Until then,
-  use static server addresses (as in the client example above) or
-  `host/discover.py`.
+- **Input on other platforms.** X11/Xwayland injection is pure
+  Toto now (`lib/x11inject.gzv`, surfaced as `plat_x11_open` /
+  `plat_x11_emit` / `plat_x11_close`; verified live against a real
+  X server). X11 *capture* still needs the `host/adapter` daemon —
+  the runtime exposes no capture APIs — and so do Win32
+  (`SendInput`), macOS (`CGEvent`), and Wayland (forbidden by
+  design; needs the InputCapture portal plus compositor-side
+  pieces). The protocol core that talks to a daemon over loopback
+  lives in `lib/adapter.gzv`.
+- **Discovery fallback.** Standard mDNS (query + advertise) is
+  pure Toto now. `host/discover.py` remains for the custom
+  fingerprint-beacon group (`239.255.44.44:24802`), and static
+  server addresses (as in the client example above) still work
+  with no multicast at all.
 - **Interface.** There is no widget toolkit; `kontrol.conf` plus
   `toto run checkconf.gzv` (or the `host/ui.py` dashboard) is the
   operator surface.
@@ -361,17 +372,20 @@ let next: string = sess_route(cfg, active, "right");
 
 ## Porting notes
 
-- **Loopback bind.** `gzv.std/net` `net_tcp_listen` binds `127.0.0.1`
-  only, so a pure-Toto server cannot accept LAN peers yet; the demo
-  runs both ends on loopback. Real deployments put a tiny TCP
-  forwarder (or an `socat` relay) in front until Toto allows wider
-  binds.
-- **Platform I/O is a seam, not a stub.** Capturing and injecting
-  input needs X11/XTEST, Win32 `SendInput`, CGEvent, or a Wayland
-  portal — none reachable from pure Toto. `lib/platform.gzv`
-  defines the `PlatEvent`/`PlatCaps` contract and a null adapter;
-  real adapters are `unsafe extern "C"` shims after the
-  `gzv.std/ffi` pattern, with the session layer unchanged.
+- **Loopback by default, LAN on opt-in.** `sess_listen(port,
+  false)` binds `127.0.0.1` (what the demo uses);
+  `sess_listen(port, true)` binds `0.0.0.0` via
+  `net_tcp_listen_any`, and `mdns_bind(true)` does the same for
+  UDP via `net_udp_bind_any`. The LAN surface is deliberately
+  opt-in — pair first and prefer TLS past the demo.
+- **Platform I/O is a seam, not a stub.** X11/XTEST injection is
+  pure Toto (`lib/x11inject.gzv` declares the runtime's
+  `toto_rt_x11_*` entry points in its own `unsafe extern "C"`
+  block, after the `gzv.std/ffi` pattern). Capturing input —
+  X11, Win32 `SendInput`, CGEvent, or a Wayland portal — is still
+  host-side: `lib/platform.gzv` defines the
+  `PlatEvent`/`PlatCaps` contract and a null adapter, with the
+  session layer unchanged.
 - **No GUI.** There is no Toto widget toolkit; server configuration
   is the line-based format in `lib/config.gzv`, not the Qt dialogs.
 - **Byte order normalized.** Multi-byte integers are big-endian
@@ -383,13 +397,13 @@ let next: string = sess_route(cfg, active, "right");
   big-endian length plus raw bytes — there are no delimiters, so
   receivers read exact lengths and can never over- or under-read
   into the next message.
-- **Text.** Toto strings are UTF-8 and raw non-ASCII literals
-  lex fine; what is missing is only the bytes↔string codec (no
-  `chr` builtin, no `\u` escapes upstream). So screen names,
-  config text, drag paths, and the text-form clipboard helpers
-  stay ASCII-only and fail loudly otherwise, while
-  `clip_check_utf8` already validates multibyte payloads that
-  travel as raw `Array<int>` bytes.
+- **Text.** Toto strings are UTF-8: `gzv.std/bytes` now ships
+  `bytes_utf8_encode` / `bytes_utf8_decode` plus `\u{HEX}`
+  escapes, so `clip_text_utf8` / `clip_enc_text` carry multibyte
+  clipboard text end to end. Screen names, config text, and drag
+  paths stay ASCII-only and fail loudly otherwise (the 1.6 wire
+  has no encoding negotiation); `clip_check_utf8` still guards
+  the raw-byte path.
 - **Protocol scope.** 1.6 messages are implemented; the 1.0-only
   key formats (`DKDN1_0`, `DKRP1_0`, `DKUP1_0`, `DMWM1_0`) are
   accepted nowhere and every 1.x minor is negotiated down to the
@@ -398,19 +412,19 @@ let next: string = sess_route(cfg, active, "right");
 
 ## Upstream gaps (Toto itself)
 
-Everything above is built without touching the toolchain. Four
-small runtime additions would unlock the rest, smallest first:
+LAN bind (`net_tcp_listen_any` / `net_udp_bind_any`), the X11
+inject link set (`toto_rt_x11_*`), the UTF-8 codec
+(`bytes_utf8_encode` / `bytes_utf8_decode` plus `\u{HEX}`
+escapes), and multicast join (`net_udp_join_group`) all landed
+upstream and are adopted above. Two gaps remain:
 
-1. **LAN bind.** `net_tcp_listen` / `net_udp_bind` bind
-   `127.0.0.1` only. A bind-address option is the single biggest
-   unlock: without it Kontrol cannot serve the LAN at all.
-2. **X11 link set.** Linking `libXtst` and allowlisting its entry
-   points would make the whole adapter path pure-Toto code.
-3. **UTF-8 codec + `\u` escapes.** A bytes↔string codec in
-   `gzv.std/bytes.gzv` unblocks clipboard without touching the
-   runtime.
-4. **`termios` + `IP_ADD_MEMBERSHIP`.** Raw-mode fullscreen TUI
-   and mDNS advertising, respectively.
+1. **No stdin read.** `term_make_raw` / `term_restore` exist, but
+   with no way to read keypress bytes raw mode alone cannot drive
+   an interactive TUI — the operator surface stays `kontrol.conf`
+   plus `host/ui.py`.
+2. **No capture APIs.** The runtime exposes input injection but
+   nothing that observes it, so X11 capture (and every other
+   platform's capture) stays in the `host/adapter` daemon.
 
 ## Mapping to the C++ tree
 

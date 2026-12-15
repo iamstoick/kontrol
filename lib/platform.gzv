@@ -1,3 +1,5 @@
+import "x11inject.gzv";
+
 struct PlatCaps { name: string, can_capture: bool, can_inject: bool }
 
 struct PlatEvent { kind: string, key: int, mask: int, button: int, x: int, y: int, text: string }
@@ -20,7 +22,30 @@ fn plat_null_poll() -> Result<PlatEvent, string> {
 
 /// Describe the FFI each real adapter must provide.
 fn plat_describe() -> string {
-    return "platform adapters: capture polls local input into PlatEvent; inject replays DMDN/DMUP/DMMV/DMRM/DMWM/DKDN/DKUP via host unsafe extern C shims (X11/XTEST, Win32 SendInput, CGEvent, Wayland portal); GUI stays host-side (no Toto widget toolkit)";
+    return "platform adapters: capture polls local input into PlatEvent; inject replays DMDN/DMUP/DMMV/DMRM/DMWM/DKDN/DKUP via pure-Toto X11/XTEST (lib/x11inject.gzv) or host unsafe extern C shims (Win32 SendInput, CGEvent, Wayland portal); GUI stays host-side (no Toto widget toolkit)";
+}
+
+/// The pure-Toto X11 adapter: injects, never captures (the runtime
+/// exposes no capture APIs, so polling local input stays in
+/// `host/adapter`). Works on X11 and Xwayland; native Wayland has
+/// no X server and fails loudly at open.
+fn plat_x11_caps() -> PlatCaps {
+    return PlatCaps { name: "x11", can_capture: false, can_inject: true };
+}
+
+/// Open a display and gate on XTEST in one call.
+fn plat_x11_open(display: string) -> Result<int, string> {
+    return xi_open_checked(display);
+}
+
+/// Replay one `PlatEvent` on an open X11 handle.
+fn plat_x11_emit(handle: int, ev: PlatEvent) -> Result<int, string> {
+    return xi_emit(handle, ev.kind, ev.key, ev.button, ev.x, ev.y, ev.text);
+}
+
+/// Close an X11 handle opened by `plat_x11_open`.
+fn plat_x11_close(handle: int) -> Result<int, string> {
+    return xi_close(handle);
 }
 
 /// True for the event kinds that carry pointer motion.

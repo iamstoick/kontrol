@@ -107,8 +107,24 @@ fn clip_dec_data(payload: Array<int>) -> Result<ClipMsg, string> {
 }
 
 /// Raw data chunk bytes to ASCII text (loud `Err` past ASCII).
+/// Stays byte-exact for the 1.6 wire; use `clip_text_utf8` below
+/// when the payload may hold multibyte text.
 fn clip_text(msg: ClipMsg) -> Result<string, string> {
     return proto_ascii_string(msg.data);
+}
+
+/// Decode chunk bytes as UTF-8 text. ASCII payloads decode exactly
+/// like `clip_text`; multibyte text (validated by
+/// `clip_check_utf8`) now survives as a real string instead of
+/// erroring. Bad bytes are a loud `Err("decode: invalid UTF-8")`.
+fn clip_text_utf8(msg: ClipMsg) -> Result<string, string> {
+    return bytes_utf8_decode(msg.data);
+}
+
+/// Encode `text` (any UTF-8, e.g. `"caf\u{E9}"`) as one `DCLP`
+/// chunk with the given id, sequence number, and mark.
+fn clip_enc_text(id: int, seq: int, mark: int, text: string) -> Result<Array<int>, string> {
+    return clip_enc_data(id, seq, mark, bytes_utf8_encode(text));
 }
 
 /// Opt-in gzip for file/clipboard payloads (pure Toto via
@@ -122,12 +138,11 @@ fn clip_decompress(data: Array<int>) -> Result<Array<int>, string> {
     return gzip_decompress(data);
 }
 
-/// Strict UTF-8 validation of clipboard/file bytes: multibyte text
-/// travels as opaque bytes (pure Toto cannot mint non-ASCII
-/// strings), but this proves the bytes are well-formed before they
-/// are stored or forwarded. Returns the byte length when valid;
+/// Strict UTF-8 validation of clipboard/file bytes before they are
+/// stored or forwarded. Returns the byte length when valid;
 /// overlongs, surrogates, and codepoints past U+10FFFF are loud
-/// `Err`s naming the bad index.
+/// `Err`s naming the bad index. Validated payloads decode with
+/// `clip_text_utf8`.
 fn clip_check_utf8(data: Array<int>) -> Result<int, string> {
     let mut i: int = 0;
     while i < len(data) {

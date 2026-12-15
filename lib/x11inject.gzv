@@ -1,0 +1,207 @@
+import "gzv.std/bytes.gzv";
+
+/// Pure-Toto X11 input injection over the runtime's `toto_rt_x11_*`
+/// entry points (XTEST). This covers the inject half of the adapter
+/// seam on X11/Xwayland with no host daemon: open a display, gate on
+/// XTEST, replay key/button/motion/wheel events, close.
+///
+/// Capture is NOT here — the runtime exposes no capture APIs, so
+/// polling local input stays in `host/adapter`. Native Wayland has
+/// no X server, so this path refuses there; that is loud, not
+/// silent.
+///
+/// Handles are small integers owned by the runtime handle table
+/// (never raw pointers). Every fake event flushes before return.
+unsafe extern "C" {
+    fn toto_rt_x11_open(display: *c_char) -> c_int;
+    fn toto_rt_x11_close(handle: c_int) -> c_int;
+    fn toto_rt_x11_has_xtest(handle: c_int) -> c_int;
+    fn toto_rt_x11_fake_key(handle: c_int, keycode: c_int, press: c_int) -> c_int;
+    fn toto_rt_x11_fake_button(handle: c_int, button: c_int, press: c_int) -> c_int;
+    fn toto_rt_x11_fake_motion(handle: c_int, screen: c_int, x: c_int, y: c_int) -> c_int;
+    fn toto_rt_x11_keysym_to_keycode(handle: c_int, keysym: c_long) -> c_int;
+    fn toto_rt_x11_last_error() -> string;
+}
+
+fn xi_last_error() -> string {
+    return toto_rt_x11_last_error();
+}
+
+fn xi_ok(rc: int) -> Result<int, string> {
+    if rc < 0 {
+        return Err(xi_last_error());
+    } else {
+    }
+    return Ok(0);
+}
+
+/// Open an X display (`""` means `$DISPLAY`). Fails loudly with no
+/// X server (notably native Wayland).
+fn xi_open(display: string) -> Result<int, string> {
+    let h: int = toto_rt_x11_open(display);
+    if h < 0 {
+        return Err(xi_last_error());
+    } else {
+    }
+    return Ok(h);
+}
+
+/// Close a display. Unknown or already-closed handles are `Err`.
+fn xi_close(handle: int) -> Result<int, string> {
+    return xi_ok(toto_rt_x11_close(handle));
+}
+
+/// XTEST presence: `Ok(1)` present, `Ok(0)` absent, `Err` on a bad
+/// handle. Without XTEST every fake event fails, so open through
+/// `xi_open_checked` instead of skipping this.
+fn xi_has_xtest(handle: int) -> Result<int, string> {
+    let present: int = toto_rt_x11_has_xtest(handle);
+    if present < 0 {
+        return Err(xi_last_error());
+    } else {
+    }
+    return Ok(present);
+}
+
+/// Open plus the XTEST gate in one call: a display without XTEST
+/// cannot inject, so it closes again and fails loudly.
+fn xi_open_checked(display: string) -> Result<int, string> {
+    let h: int = xi_open(display)?;
+    if xi_has_xtest(h)? == 0 {
+        xi_close(h)?;
+        return Err("x11: XTEST extension missing");
+    } else {
+    }
+    return Ok(h);
+}
+
+/// Keysym for one printable ASCII byte (Latin-1 identity: `a` is
+/// 97). Anything else is an `Err` — resolve it host-side.
+fn xi_keysym_ascii(b: int) -> Result<int, string> {
+    if b < 32 || b > 126 {
+        return Err("x11: keysym needs printable ASCII byte");
+    } else {
+    }
+    return Ok(b);
+}
+
+/// Map a keysym to the server-layout keycode. Keycodes are server
+/// positions, not characters: map first, then `xi_key`.
+fn xi_keysym(handle: int, keysym: int) -> Result<int, string> {
+    let kc: int = toto_rt_x11_keysym_to_keycode(handle, keysym);
+    if kc < 0 {
+        return Err(xi_last_error());
+    } else {
+    }
+    return Ok(kc);
+}
+
+/// Press (`down` true) or release one key by keycode, then flush.
+fn xi_key(handle: int, keycode: int, down: bool) -> Result<int, string> {
+    let mut press: int = 0;
+    if down {
+        press = 1;
+    } else {
+    }
+    return xi_ok(toto_rt_x11_fake_key(handle, keycode, press));
+}
+
+/// Press (`down` true) or release pointer button 1-7 (1 = left,
+/// 2 = middle, 3 = right), then flush. Anything outside 1-7 is an
+/// `Err` before the handle is touched.
+fn xi_button(handle: int, button: int, down: bool) -> Result<int, string> {
+    if button < 1 || button > 7 {
+        return Err("x11: button out of range 1-7");
+    } else {
+    }
+    let mut press: int = 0;
+    if down {
+        press = 1;
+    } else {
+    }
+    return xi_ok(toto_rt_x11_fake_button(handle, button, press));
+}
+
+/// Move the pointer to absolute (`x`, `y`) on screen 0, then flush.
+fn xi_motion(handle: int, x: int, y: int) -> Result<int, string> {
+    return xi_ok(toto_rt_x11_fake_motion(handle, 0, x, y));
+}
+
+/// Wheel as XTEST button clicks: each vertical unit is button 4
+/// (up) or 5 (down), each horizontal unit is 7 (right) or 6 (left).
+/// The handle is probed first so a dead handle fails loudly even
+/// for a zero scroll.
+fn xi_wheel(handle: int, dx: int, dy: int) -> Result<int, string> {
+    xi_has_xtest(handle)?;
+    let mut i: int = 0;
+    let mut n: int = dy;
+    let mut btn: int = 4;
+    if dy < 0 {
+        n = 0 - dy;
+        btn = 5;
+    } else {
+    }
+    while i < n {
+        xi_button(handle, btn, true)?;
+        xi_button(handle, btn, false)?;
+        i = i + 1;
+    }
+    let mut j: int = 0;
+    let mut m: int = dx;
+    let mut btn2: int = 7;
+    if dx < 0 {
+        m = 0 - dx;
+        btn2 = 6;
+    } else {
+    }
+    while j < m {
+        xi_button(handle, btn2, true)?;
+        xi_button(handle, btn2, false)?;
+        j = j + 1;
+    }
+    return Ok(0);
+}
+
+/// Replay one adapter event by kind: `key-down`/`key-up` (keycode
+/// in `key`, else the keysym of one ASCII `text` char), 
+/// `button-down`/`button-up`, `mouse-move` (absolute), `wheel`
+/// (`x`/`y` are the scroll units). `mouse-rel` is an `Err`:
+/// XTEST motion is absolute, so track the position sender-side.
+fn xi_emit(handle: int, kind: string, key: int, button: int, x: int, y: int, text: string) -> Result<int, string> {
+    if kind == "key-down" || kind == "key-up" {
+        let mut down: bool = false;
+        if kind == "key-down" {
+            down = true;
+        } else {
+        }
+        if key != 0 {
+            return xi_key(handle, key, down);
+        } else {
+        }
+        let raw: Array<int> = bytes_utf8_encode(text);
+        if len(raw) != 1 {
+            return Err("x11: key needs a keycode or one ASCII char");
+        } else {
+        }
+        let kc: int = xi_keysym(handle, xi_keysym_ascii(raw[0])?)?;
+        return xi_key(handle, kc, down);
+    }
+    if kind == "button-down" || kind == "button-up" {
+        let mut down2: bool = false;
+        if kind == "button-down" {
+            down2 = true;
+        } else {
+        }
+        return xi_button(handle, button, down2);
+    }
+    if kind == "mouse-move" {
+        return xi_motion(handle, x, y);
+    }
+    if kind == "mouse-rel" {
+        return Err("x11: relative motion needs an absolute position (track it sender-side)");
+    }
+    if kind == "wheel" {
+        return xi_wheel(handle, x, y);
+    }
+    return Err("x11: unknown event kind: " + kind);
+}

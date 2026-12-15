@@ -6,12 +6,12 @@ import "gzv.std/net.gzv";
 
 import "protocol.gzv";
 
-/// Query-side mDNS in pure Toto: build queries, parse replies.
-/// A socket first joins nothing — queries go out as plain UDP and
-/// unicast replies come back to the bound socket, so this works
-/// anywhere `gzv.std/net` UDP works (verified on loopback).
-/// Advertising (joining 224.0.0.251) needs a multicast membership
-/// the runtime does not expose yet; `host/discover.py` covers it.
+/// mDNS in pure Toto: build queries, parse replies, and advertise.
+/// Queries go out as plain UDP and unicast replies come back to the
+/// bound socket; advertising joins 224.0.0.251
+/// (`net_udp_join_group`) and emits response packets to the group.
+/// Live multicast is verified on loopback; on a real LAN bind the
+/// socket with `lan` true so group replies can reach it.
 struct MdnsName { name: string, next: int }
 
 struct MdnsRR { name: string, rtype: int, ttl: int, target: string, port: int, addr: string, text: string }
@@ -224,6 +224,82 @@ fn mdns_parse(pkt: Array<int>) -> Result<Array<MdnsRR>, string> {
 /// Send one query for `service` at the multicast group.
 fn mdns_send_query(sock: int, service: string, id: int) -> Result<int, string> {
     return net_udp_send_to(sock, mdns_enc_query(service, id)?, mdns_group(), mdns_port());
+}
+
+/// Bind the mDNS port: loopback by default, all interfaces when
+/// `lan` is set (needed to receive group traffic on a real LAN).
+fn mdns_bind(lan: bool) -> Result<int, string> {
+    if lan {
+        return net_udp_bind_any(mdns_port());
+    } else {
+    }
+    return net_udp_bind(mdns_port());
+}
+
+/// Join 224.0.0.251 on a bound socket; group traffic addressed to
+/// it is then delivered here. Closing the socket leaves the group.
+fn mdns_join(sock: int) -> Result<int, string> {
+    return net_udp_join_group(sock, mdns_group());
+}
+
+fn mdns_ttl() -> int {
+    return 120;
+}
+
+fn mdns_service() -> string {
+    return "_kontrol._tcp.local";
+}
+
+/// One answer record: owner name, type, class IN, TTL, rdata.
+fn mdns_enc_rr(owner: string, rtype: int, ttl: int, rdata: Array<int>) -> Result<Array<int>, string> {
+    let h0: Array<int> = bytes_concat(mdns_enc_label(owner)?, proto_put_u16(rtype)?);
+    let h1: Array<int> = bytes_concat(h0, proto_put_u16(1)?);
+    let h2: Array<int> = bytes_concat(h1, proto_put_u32(ttl)?);
+    let h3: Array<int> = bytes_concat(h2, proto_put_u16(len(rdata))?);
+    return Ok(bytes_concat(h3, rdata));
+}
+
+/// Encode one announcement: PTR (`_kontrol._tcp.local` ->
+/// `<inst>._kontrol._tcp.local`), SRV (port + `<host>.local`),
+/// TXT (`txt` split on `;`, empty means one zero-length string),
+/// and A (`<host>.local` -> `addr`). `addr` is 4 raw bytes.
+fn mdns_enc_announce(inst: string, host: string, addr: Array<int>, port: int, txt: string) -> Result<Array<int>, string> {
+    if port < 1 || port > 65535 {
+        return Err("bad announce port");
+    }
+    if len(addr) != 4 || !bytes_is_valid(addr) {
+        return Err("bad announce addr");
+    }
+    let fq: string = inst + "." + mdns_service();
+    let target: string = host + ".local";
+    let ptr: Array<int> = mdns_enc_rr(mdns_service(), mdns_qtype_ptr(), mdns_ttl(), mdns_enc_label(fq)?)?;
+    let srv_rdata: Array<int> = bytes_concat(proto_put_u16(0)?, bytes_concat(proto_put_u16(0)?, bytes_concat(proto_put_u16(port)?, mdns_enc_label(target)?)));
+    let srv: Array<int> = mdns_enc_rr(fq, mdns_qtype_srv(), mdns_ttl(), srv_rdata)?;
+    let mut txt_rdata: Array<int> = [0];
+    if txt != "" {
+        let fresh: Array<int> = [];
+        txt_rdata = fresh;
+        for part in split(txt, ";") {
+            let raw: Array<int> = proto_ascii_bytes(part)?;
+            if len(raw) > 255 {
+                return Err("txt part too long");
+            }
+            txt_rdata = bytes_concat(txt_rdata, bytes_concat(proto_put_u8(len(raw))?, raw));
+        }
+    } else {
+    }
+    let txt_rr: Array<int> = mdns_enc_rr(fq, mdns_qtype_txt(), mdns_ttl(), txt_rdata)?;
+    let a: Array<int> = mdns_enc_rr(target, mdns_qtype_a(), mdns_ttl(), addr)?;
+    let head: Array<int> = bytes_concat(proto_put_u16(0)?, proto_put_u16(33792)?);
+    let counts: Array<int> = bytes_concat(proto_put_u16(0)?, proto_put_u16(4)?);
+    let counts2: Array<int> = bytes_concat(counts, bytes_concat(proto_put_u16(0)?, proto_put_u16(0)?));
+    let hi: Array<int> = bytes_concat(bytes_concat(head, counts2), bytes_concat(ptr, srv));
+    return Ok(bytes_concat(hi, bytes_concat(txt_rr, a)));
+}
+
+/// Emit one announcement to the multicast group.
+fn mdns_announce(sock: int, inst: string, host: string, addr: Array<int>, port: int, txt: string) -> Result<int, string> {
+    return net_udp_send_to(sock, mdns_enc_announce(inst, host, addr, port, txt)?, mdns_group(), mdns_port());
 }
 
 /// One blocking receive, parsed into records (empty when the packet

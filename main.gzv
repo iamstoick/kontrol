@@ -58,6 +58,11 @@ fn demo_serve_inner(listener: int) -> Result<string, string> {
         net_close(acc.conn)?;
         return Err("bad clipboard text");
     }
+    let all: ClipMsg = ClipMsg { id: s0.id, seq: s0.seq, mark: 0, data: st.buf };
+    if clip_text_utf8(all)? != "hi" {
+        net_close(acc.conn)?;
+        return Err("bad clipboard utf8");
+    }
     sess_send_packet(acc.conn, proto_basic("CALV")?)?;
     let code: string = proto_msg_code(sess_recv_packet(acc.conn)?)?;
     if code != "CALV" {
@@ -93,7 +98,7 @@ fn demo_client(port: int) -> Result<string, string> {
 
 fn demo_net() -> Result<string, string> {
     let done = chan<Result<string, string>>(1);
-    let listener: int = net_tcp_listen(proto_default_port())?;
+    let listener: int = sess_listen(proto_default_port(), false)?;
     spawn {
         demo_serve(listener, done);
     }

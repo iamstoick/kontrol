@@ -1,5 +1,7 @@
 import "../lib/clipboard.gzv";
 
+import "gzv.std/bytes.gzv";
+
 fn check(cond: bool, msg: string) -> Result<bool, string> {
     if cond {
         return Ok(true);
@@ -108,6 +110,25 @@ fn t_utf8() -> Result<bool, string> {
     return Ok(true);
 }
 
+fn t_text_utf8() -> Result<bool, string> {
+    let data: Array<int> = bytes_utf8_encode("café");
+    check(data == [99, 97, 102, 195, 169], "utf8 bytes")?;
+    let msg: ClipMsg = ClipMsg { id: 0, seq: 1, mark: 2, data: data };
+    check(clip_text_utf8(msg)? == "café", "utf8 decode")?;
+    let ascii: ClipMsg = ClipMsg { id: 0, seq: 1, mark: 2, data: [104, 105] };
+    check(clip_text_utf8(ascii)? == "hi", "ascii decodes too")?;
+    check(clip_text(ascii)? == clip_text_utf8(ascii)?, "ascii agrees")?;
+    let chunk: Array<int> = clip_enc_text(0, 1, 2, "café")?;
+    let back: ClipMsg = clip_dec_data(chunk)?;
+    check(clip_text_utf8(back)? == "café", "text chunk roundtrip")?;
+    check(clip_check_utf8(back.data)? == 5, "chunk bytes valid")?;
+    let bad: ClipMsg = ClipMsg { id: 0, seq: 1, mark: 2, data: [255] };
+    let got: Result<string, string> = clip_text_utf8(bad);
+    let want: Result<string, string> = Err("decode: invalid UTF-8");
+    check(got == want, "bad bytes loud")?;
+    return Ok(true);
+}
+
 fn t_gzip() -> Result<bool, string> {
     let abc: Array<int> = [97, 98, 99];
     let zipped: Array<int> = clip_compress(abc)?;
@@ -150,6 +171,11 @@ fn main() -> int {
     let r5: Result<bool, string> = t_gzip();
     if r5 != want {
         println(r5);
+        failures = failures + 1;
+    }
+    let r6: Result<bool, string> = t_text_utf8();
+    if r6 != want {
+        println(r6);
         failures = failures + 1;
     }
     if failures != 0 {

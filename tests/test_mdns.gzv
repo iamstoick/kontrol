@@ -70,6 +70,70 @@ fn t_live() -> Result<bool, string> {
     return Ok(true);
 }
 
+fn t_announce() -> Result<bool, string> {
+    let pkt: Array<int> = mdns_enc_announce("laptop", "laptop", [192, 168, 1, 10], 24800, "fp=abc")?;
+    let rrs: Array<MdnsRR> = mdns_parse(pkt)?;
+    check(len(rrs) == 4, "four records")?;
+    check(rrs[0].rtype == 12, "ptr type")?;
+    check(rrs[0].name == "_kontrol._tcp.local", "ptr owner")?;
+    check(rrs[0].target == "laptop._kontrol._tcp.local", "ptr target")?;
+    check(rrs[0].ttl == 120, "ptr ttl")?;
+    check(rrs[1].rtype == 33 && rrs[1].port == 24800, "srv port")?;
+    check(rrs[1].target == "laptop.local", "srv target")?;
+    check(rrs[2].rtype == 16 && rrs[2].text == "fp=abc", "txt text")?;
+    check(rrs[3].rtype == 1 && rrs[3].addr == "192.168.1.10", "a record")?;
+    check(rrs[3].name == "laptop.local", "a owner")?;
+    let empty_txt: Array<int> = mdns_enc_announce("laptop", "laptop", [10, 0, 0, 1], 24800, "")?;
+    let rrs2: Array<MdnsRR> = mdns_parse(empty_txt)?;
+    check(rrs2[2].rtype == 16 && rrs2[2].text == "", "empty txt")?;
+    let badp: Result<Array<int>, string> = mdns_enc_announce("laptop", "laptop", [10, 0, 0, 1], 0, "");
+    let wantp: Result<Array<int>, string> = Err("bad announce port");
+    check(badp == wantp, "bad port loud")?;
+    let bada: Result<Array<int>, string> = mdns_enc_announce("laptop", "laptop", [10], 24800, "");
+    let wanta: Result<Array<int>, string> = Err("bad announce addr");
+    check(bada == wanta, "bad addr loud")?;
+    return Ok(true);
+}
+
+fn t_join() -> Result<bool, string> {
+    let sock: int = net_udp_bind(24956)?;
+    check(mdns_join(sock)? == 0, "join group")?;
+    net_close(sock)?;
+    return Ok(true);
+}
+
+fn mdns_sub_inner(sock: int) -> Result<Array<MdnsRR>, string> {
+    return mdns_recv_reply(sock, 1500);
+}
+
+fn mdns_sub(sock: int, out: chan<Result<Array<MdnsRR>, string>>) -> int {
+    out <- mdns_sub_inner(sock);
+    return 0;
+}
+
+fn t_live_announce() -> Result<bool, string> {
+    let done = chan<Result<Array<MdnsRR>, string>>(1);
+    let rx: int = net_udp_bind_any(24958)?;
+    mdns_join(rx)?;
+    spawn {
+        mdns_sub(rx, done);
+    }
+    let tx: int = net_udp_bind(24957)?;
+    let pkt: Array<int> = mdns_enc_announce("laptop", "laptop", [192, 168, 1, 10], 24800, "fp=abc")?;
+    net_udp_send_to(tx, pkt, mdns_group(), 24958)?;
+    let sent: int = mdns_announce(tx, "laptop", "laptop", [192, 168, 1, 10], 24800, "fp=abc")?;
+    check(sent > 0, "announce sent")?;
+    let rrs: Array<MdnsRR> = (<-done)?;
+    net_close(tx)?;
+    net_close(rx)?;
+    check(len(rrs) == 4, "live four records")?;
+    check(rrs[0].target == "laptop._kontrol._tcp.local", "live ptr")?;
+    check(rrs[1].port == 24800, "live srv port")?;
+    check(rrs[2].text == "fp=abc", "live txt")?;
+    check(rrs[3].addr == "192.168.1.10", "live a record")?;
+    return Ok(true);
+}
+
 fn main() -> int {
     let want: Result<bool, string> = Ok(true);
     let mut failures: int = 0;
@@ -86,6 +150,21 @@ fn main() -> int {
     let r2: Result<bool, string> = t_live();
     if r2 != want {
         println(r2);
+        failures = failures + 1;
+    }
+    let r3: Result<bool, string> = t_announce();
+    if r3 != want {
+        println(r3);
+        failures = failures + 1;
+    }
+    let r4: Result<bool, string> = t_join();
+    if r4 != want {
+        println(r4);
+        failures = failures + 1;
+    }
+    let r5: Result<bool, string> = t_live_announce();
+    if r5 != want {
+        println(r5);
         failures = failures + 1;
     }
     if failures != 0 {
