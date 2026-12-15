@@ -1,0 +1,92 @@
+import "../lib/x11capture.gzv";
+
+/// Decode and mask tables are pure logic; the session contracts
+/// fail loudly on unknown handles with no display. Live
+/// start/next/stop runs against `:0` during development (see
+/// README); XTEST-injected events are visible to the session.
+fn check(cond: bool, msg: string) -> Result<bool, string> {
+    if cond {
+        return Ok(true);
+    } else {
+        return Err(msg);
+    }
+}
+
+fn t_mask() -> Result<bool, string> {
+    check(xc_barrier_mask(0) == 0, "no bits")?;
+    check(xc_barrier_mask(1) == 1, "shift")?;
+    check(xc_barrier_mask(2) == 4096, "capslock")?;
+    check(xc_barrier_mask(4) == 2, "control")?;
+    check(xc_barrier_mask(8) == 4, "alt")?;
+    check(xc_barrier_mask(64) == 16, "super")?;
+    check(xc_barrier_mask(5) == 3, "shift plus control")?;
+    check(xc_barrier_mask(77) == 23, "super alt control shift")?;
+    check(xc_kind_name(1) == "key", "kind key")?;
+    check(xc_kind_name(2) == "button", "kind button")?;
+    check(xc_kind_name(3) == "motion", "kind motion")?;
+    check(xc_kind_name(9) == "unknown", "kind unknown")?;
+    return Ok(true);
+}
+
+fn t_decode() -> Result<bool, string> {
+    let down: PlatEvent = xc_decode([1, 38, 1, 0, 0])?;
+    check(down.kind == "key-down" && down.key == 38 && down.mask == 0, "key down")?;
+    let up: PlatEvent = xc_decode([1, 38, 0, 1, 0])?;
+    check(up.kind == "key-up" && up.mask == 1, "key up shifted")?;
+    let btn: PlatEvent = xc_decode([2, 1, 1, 0, 0])?;
+    check(btn.kind == "button-down" && btn.button == 1, "button down")?;
+    let rel: PlatEvent = xc_decode([2, 3, 0, 8, 0])?;
+    check(rel.kind == "button-up" && rel.button == 3 && rel.mask == 4, "button up alt")?;
+    let mv: PlatEvent = xc_decode([3, 100, 200, 0, 0])?;
+    check(mv.kind == "mouse-move" && mv.x == 100 && mv.y == 200 && mv.mask == 0, "motion")?;
+    let idle: Result<PlatEvent, string> = xc_decode([]);
+    let want_idle: Result<PlatEvent, string> = Err("capture idle: no frame (call again)");
+    check(idle == want_idle, "empty loud")?;
+    let short: Result<PlatEvent, string> = xc_decode([1, 38, 1, 0]);
+    let want_short: Result<PlatEvent, string> = Err("bad capture frame length");
+    check(short == want_short, "short loud")?;
+    let weird: Result<PlatEvent, string> = xc_decode([9, 0, 0, 0, 0]);
+    let want_weird: Result<PlatEvent, string> = Err("unknown capture kind: 9");
+    check(weird == want_weird, "kind loud")?;
+    return Ok(true);
+}
+
+fn t_failures() -> Result<bool, string> {
+    let start: Result<int, string> = xc_start(57005);
+    let want_start: Result<int, string> = Err("x11: unknown display handle 57005");
+    check(start == want_start, "start loud")?;
+    let next: Result<Array<int>, string> = xc_next(57005, 50);
+    let want_next: Result<Array<int>, string> = Err("x11: capture not running for display handle 57005");
+    check(next == want_next, "next loud")?;
+    let stop: Result<int, string> = xc_stop(57005);
+    check(stop == want_start, "stop loud")?;
+    let poll: Result<PlatEvent, string> = xc_poll(57005, 50);
+    let want_poll: Result<PlatEvent, string> = Err("x11: capture not running for display handle 57005");
+    check(poll == want_poll, "poll loud")?;
+    return Ok(true);
+}
+
+fn main() -> int {
+    let want: Result<bool, string> = Ok(true);
+    let mut failures: int = 0;
+    let r0: Result<bool, string> = t_mask();
+    if r0 != want {
+        println(r0);
+        failures = failures + 1;
+    }
+    let r1: Result<bool, string> = t_decode();
+    if r1 != want {
+        println(r1);
+        failures = failures + 1;
+    }
+    let r2: Result<bool, string> = t_failures();
+    if r2 != want {
+        println(r2);
+        failures = failures + 1;
+    }
+    if failures != 0 {
+        return 1;
+    }
+    println("x11capture tests passed");
+    return 0;
+}

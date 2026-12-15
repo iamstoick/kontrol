@@ -29,6 +29,10 @@ Synergy 1.9). Kontrol keeps the protocol behavior; see
 | `lib/mdns.gzv` | mDNS: query builder, response parser, group join + announce, loopback-verified discovery |
 | `lib/platform.gzv` | platform adapter seam + null adapter + pure-Toto X11 inject path |
 | `lib/x11inject.gzv` | pure-Toto X11/XTEST injection: open, keysym map, key/button/motion/wheel replay |
+| `lib/edge.gzv` | screen-edge detection from pointer position + screen sizes |
+| `lib/console.gzv` | raw-mode stdin with escape-sequence key parsing |
+| `lib/clipsync.gzv` | X selection read/write framed as `DCLP` for edge crossings |
+| `lib/x11capture.gzv` | XInput2 capture event loop decoded to `PlatEvent`s |
 | `checkconf.gzv` | `toto run checkconf.gzv` validates `kontrol.conf` in the directory |
 | `kontrol.conf` | sample two-screen map matching the demo |
 | `host/adapter/` | C input adapter daemon (`kontrol-adapter.c`) + frame spec (`PROTOCOL.md`) |
@@ -113,7 +117,7 @@ so only part of this project runs there.
 
 ```sh
 git clone https://github.com/iamstoick/kontrol.git && cd kontrol
-toto test        # 10 suites: protocol, clipboard, config, session, pairing, v2frame, doctor, adapter, mdns, x11inject
+toto test        # 14 suites: protocol, clipboard, clipsync, config, session, pairing, v2frame, doctor, adapter, mdns, console, edge, x11inject, x11capture
 toto run main.gzv  # self-check, then a live server+client exchange
 toto lint main.gzv tests/test_protocol.gzv tests/test_clipboard.gzv \
   tests/test_config.gzv tests/test_session.gzv
@@ -124,7 +128,7 @@ Expected results per OS:
 
 | Command | Linux | macOS | Windows |
 | ------- | ----- | ----- | ------- |
-| `toto test` | 10 passed, 0 failed | 9 passed, 0 failed (`x11inject` is Linux-only: the X11 runtime entry points exist only in Linux builds) | protocol, clipboard, config, doctor, v2frame pass; session, pairing, adapter, mdns, x11inject fail at check time (`E0301`: socket, X11, TLS, and crypto FFI names are unix-only upstream) |
+| `toto test` | 14 passed, 0 failed | 10 passed, 0 failed (the `x11inject`, `edge`, `clipsync`, `x11capture` suites are Linux-only: the X11 entry points exist only in Linux builds) | protocol, clipboard, config, doctor, v2frame pass; every other suite fails at check time (`E0301`: socket, terminal, X11, TLS, and crypto FFI names are unix-only upstream) |
 | `toto run main.gzv` | loopback demo on 127.0.0.1:24800 | loopback demo on 127.0.0.1:24800 | not supported (same unix-only net runtime) |
 | `toto lint` / `toto fmt` | clean | clean | clean |
 
@@ -198,6 +202,19 @@ and prefer the `sess_*_handshake_tls` twins past the demo.
 Route input with `sess_route(cfg, active, dir)` and keep one
 sequence counter per entry (`CINN`); periodic `CALV` both ways is
 the keepalive, `sess_keepalive_due` / `sess_keepalive_dead` track it.
+On X11 the direction comes from the pointer itself — no daemon:
+
+```gzv
+let dir: string = ed_check(display_handle, -1)?;  // "left"/"right"/"up"/"down"/""
+let next: string = sess_route(cfg, active, dir);  // "" keeps this screen
+```
+
+`ed_check` reads `x11_query_pointer` against
+`x11_screen_size`; enumerate stranger multi-screen layouts with
+`ed_screens` and check each. Crossing to a peer also carries the
+clipboard: `cs_export` frames the local X selection as `DCLP`,
+and the entering side publishes the reassembled bytes with
+`cs_import` after `CINN`.
 
 Useful options (`option <CODE> <value>`):
 
@@ -252,6 +269,13 @@ these two layers:
   on the client); the TLS itself is full client+server from
   `gzv.std/tls`, no stubs. The plaintext `sess_*_handshake`
   twins exist for the demo and for tests, not for deployment.
+- **Capture and clipboard are sensitive.** `x11_capture_start` /
+  `x11_capture_next` observe every keystroke as the user and
+  `x11_clipboard_read` / `x11_clipboard_write` see and replace
+  clipboard contents — running a program with X11 access trusts
+  it exactly as much as running it at all. Do not run untrusted
+  programs on a machine where you care about input integrity,
+  clipboard secrecy, or keystroke privacy.
 
 ## Reliability
 
@@ -280,15 +304,23 @@ these two layers:
 
 ## Host adapters (what pure Toto cannot do)
 
-- **Input on other platforms.** X11/Xwayland injection is pure
-  Toto now (`lib/x11inject.gzv`, surfaced as `plat_x11_open` /
-  `plat_x11_emit` / `plat_x11_close`; verified live against a real
-  X server). X11 *capture* still needs the `host/adapter` daemon —
-  the runtime exposes no capture APIs — and so do Win32
-  (`SendInput`), macOS (`CGEvent`), and Wayland (forbidden by
-  design; needs the InputCapture portal plus compositor-side
-  pieces). The protocol core that talks to a daemon over loopback
-  lives in `lib/adapter.gzv`.
+- **Input on other platforms.** X11 injection
+  (`lib/x11inject.gzv`, surfaced as `plat_x11_open` /
+  `plat_x11_emit` / `plat_x11_close`), screen-edge detection
+  (`lib/edge.gzv`), clipboard sharing (`lib/clipsync.gzv`), and
+  input capture (`lib/x11capture.gzv`: XInput2 key/button/motion
+  frames decoded to `PlatEvent`s with Barrier modifier bits) are
+  all pure Toto now, each verified live against a real X server.
+  The `host/adapter` daemon stays as the no-XInput2 fallback and
+  reference — nothing else on X11 needs it. Win32 (`SendInput`),
+  macOS (`CGEvent`), and Wayland (forbidden by design; needs the
+  InputCapture portal plus compositor-side pieces) are still
+  host-side. The protocol core that talks to a daemon over
+  loopback lives in `lib/adapter.gzv`.
+- **Operator input.** `lib/console.gzv` reads the controlling
+  terminal in raw mode (`term_make_raw` + `read_bytes`) and parses
+  arrows, Home/End, F1-F4, and plain bytes into keys — the
+  no-toolkit operator surface alongside `kontrol.conf`.
 - **Discovery fallback.** Standard mDNS (query + advertise) is
   pure Toto now. `host/discover.py` remains for the custom
   fingerprint-beacon group (`239.255.44.44:24802`), and static
@@ -308,7 +340,10 @@ dependencies).
 
 `kontrol-adapter` owns capture and injection over X11/XTEST and
 speaks the adapter frame protocol (`PROTOCOL.md`) on 127.0.0.1:24801,
-where `lib/adapter.gzv` meets it. Build (Debian/Ubuntu):
+where `lib/adapter.gzv` meets it. Pure Toto (`lib/x11inject.gzv`
+plus `lib/x11capture.gzv`) supersedes it on XInput2-capable X11;
+it stays as the fallback for older servers and as the documented
+reference. Build (Debian/Ubuntu):
 
 ```sh
 sudo apt install libxtst-dev   # or extract the headers like the Toto workaround above
@@ -355,6 +390,9 @@ steps; `GET /api/status` returns the same as JSON. Needs `toto` on
 ```gzv
 import "lib/protocol.gzv";
 import "lib/session.gzv";
+import "lib/edge.gzv";
+import "lib/x11capture.gzv";
+import "lib/x11inject.gzv";
 
 // one framed mouse-move payload, then onto the wire:
 let payload: Array<int> = proto_enc_mouse_move("DMMV", 100, 200)?;
@@ -363,6 +401,14 @@ sess_send_packet(conn, payload)?;
 // grow a server config and route leaving the current screen right:
 let cfg: CfgConfig = cfg_parse(read_file("kontrol.conf"))?;
 let next: string = sess_route(cfg, active, "right");
+
+// on X11 the direction is sensed, and input is captured, in pure Toto:
+let h: int = xi_open_checked("")?;
+let dir: string = ed_check(h, -1)?;
+let ev: PlatEvent = xc_poll(h, 50)?;   // "idle" when nothing happened
+if ev.kind == "key-down" {
+    xi_key(h, ev.key, true)?;
+}
 ```
 
 `lib/session.gzv` also ships `sess_tls_server` / `sess_tls_client`
@@ -378,12 +424,14 @@ let next: string = sess_route(cfg, active, "right");
   `net_tcp_listen_any`, and `mdns_bind(true)` does the same for
   UDP via `net_udp_bind_any`. The LAN surface is deliberately
   opt-in — pair first and prefer TLS past the demo.
-- **Platform I/O is a seam, not a stub.** X11/XTEST injection is
-  pure Toto (`lib/x11inject.gzv` declares the runtime's
-  `toto_rt_x11_*` entry points in its own `unsafe extern "C"`
-  block, after the `gzv.std/ffi` pattern). Capturing input —
-  X11, Win32 `SendInput`, CGEvent, or a Wayland portal — is still
-  host-side: `lib/platform.gzv` defines the
+- **Platform I/O is a seam, not a stub.** X11 injection,
+  screen-edge sensing, clipboard sharing, and XInput2 capture are
+  pure Toto (`lib/x11inject.gzv`, `lib/edge.gzv`,
+  `lib/clipsync.gzv`, `lib/x11capture.gzv` call the runtime's
+  `toto_rt_x11_*` entry points through `gzv.std/ffi` — user
+  modules must not redeclare them, that is `E0311`). Capturing
+  input on Win32 `SendInput`, CGEvent, or a Wayland portal is
+  still host-side: `lib/platform.gzv` defines the
   `PlatEvent`/`PlatCaps` contract and a null adapter, with the
   session layer unchanged.
 - **No GUI.** There is no Toto widget toolkit; server configuration
@@ -412,19 +460,20 @@ let next: string = sess_route(cfg, active, "right");
 
 ## Upstream gaps (Toto itself)
 
-LAN bind (`net_tcp_listen_any` / `net_udp_bind_any`), the X11
-inject link set (`toto_rt_x11_*`), the UTF-8 codec
-(`bytes_utf8_encode` / `bytes_utf8_decode` plus `\u{HEX}`
-escapes), and multicast join (`net_udp_join_group`) all landed
-upstream and are adopted above. Two gaps remain:
+LAN bind, the X11 inject entry points, the UTF-8 codec, multicast
+join, stdin byte reads (`read_bytes`, paired with `term_make_raw`
+in `lib/console.gzv`), pointer/screen queries, the X11 clipboard
+(INCR-aware both directions, 16 MiB cap), and the XInput2 capture
+session (`x11_capture_start` / `next` / `stop`) all landed upstream
+and are adopted above. Two gaps remain:
 
-1. **No stdin read.** `term_make_raw` / `term_restore` exist, but
-   with no way to read keypress bytes raw mode alone cannot drive
-   an interactive TUI — the operator surface stays `kontrol.conf`
-   plus `host/ui.py`.
-2. **No capture APIs.** The runtime exposes input injection but
-   nothing that observes it, so X11 capture (and every other
-   platform's capture) stays in the `host/adapter` daemon.
+1. **No widget toolkit.** Server configuration stays the
+   line-based `kontrol.conf` format (plus `host/ui.py`); dialogs
+   and trays are host-side by design.
+2. **Wayland capture is host-side by design.** Global
+   capture/injection is forbidden to ordinary clients; it needs
+   the InputCapture portal plus compositor-side pieces — a host
+   daemon implementing the `PlatEvent`/`PlatCaps` contract.
 
 ## Mapping to the C++ tree
 
@@ -434,5 +483,6 @@ upstream and are adopted above. Two gaps remain:
 | `ClipboardChunk`, `FileChunk`, `StreamChunker` (framing half) | `lib/clipboard.gzv` |
 | `server/Config.*`, `option_types.h` | `lib/config.gzv` |
 | `server/ClientListener`, `client/ServerProxy`, keepalive/route core | `lib/session.gzv` |
-| `platform/*`, `arch/*`, `gui/*` | `lib/platform.gzv` seam + `host/adapter` daemon |
+| `platform/*`, `arch/*`, `gui/*` | `lib/platform.gzv` seam + pure-Toto X11 (`host/adapter` fallback) |
 | *(new: pairing, v2 envelope, mDNS query, check-conf)* | `lib/pairing.gzv`, `lib/v2frame.gzv`, `lib/mdns.gzv`, `lib/doctor.gzv` |
+| screen-edge sensing, clipboard, key/mouse polling (X11) | `lib/edge.gzv`, `lib/clipsync.gzv`, `lib/x11capture.gzv` |

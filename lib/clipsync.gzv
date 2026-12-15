@@ -1,0 +1,104 @@
+import "x11inject.gzv";
+
+import "gzv.std/ffi.gzv";
+
+import "clipboard.gzv";
+
+import "gzv.std/bytes.gzv";
+
+/// Cross-screen copy/paste in pure Toto: read the X selection as
+/// bytes, ship it as `DCLP` messages, and publish received bytes
+/// back to the X selection. This is the edge-crossing half of
+/// clipboard sharing — call `cs_export` when the pointer leaves
+/// for a peer (the bytes travel the existing clipboard feed), and
+/// `cs_import` with the reassembled buffer when this screen is
+/// entered (`CINN`).
+///
+/// Trust: these calls observe and replace clipboard contents as
+/// the user. Same-trust-as-running applies (see README Security).
+fn cs_ok(rc: int) -> Result<int, string> {
+    if rc < 0 {
+        return Err(toto_rt_x11_last_error());
+    } else {
+    }
+    return Ok(0);
+}
+
+/// Selection name to its FFI index (`0` = PRIMARY mouse select,
+/// `1` = CLIPBOARD explicit copy). Anything else is a pure-Toto
+/// `Err` — no X round-trip for a typo.
+fn cs_selection(sel: string) -> Result<int, string> {
+    if sel == "primary" {
+        return Ok(0);
+    } else {
+    }
+    if sel == "clipboard" {
+        return Ok(1);
+    } else {
+    }
+    return Err("want \"primary\" or \"clipboard\"");
+}
+
+/// Paste side: fetch `sel` as UTF-8 bytes. `Ok([])` with a clean
+/// error slot means an empty clipboard; anything the owner refuses
+/// (no owner, non-text target) is `Err`.
+fn cs_read(handle: int, sel: string) -> Result<Array<int>, string> {
+    let idx: int = cs_selection(sel)?;
+    let data: Array<int> = toto_rt_x11_clipboard_read(handle, idx);
+    let e: string = toto_rt_x11_last_error();
+    if len(data) == 0 && e != "" {
+        return Err(e);
+    } else {
+    }
+    return Ok(data);
+}
+
+/// Copy side: publish `data` on `sel`, serving pasting clients
+/// until replaced, cleared, or the display closes. Past 16 MiB is
+/// `Err` (never truncated); losing a live ownership race is `Err`.
+fn cs_write(handle: int, sel: string, data: Array<int>) -> Result<int, string> {
+    let idx: int = cs_selection(sel)?;
+    return cs_ok(toto_rt_x11_clipboard_write(handle, idx, data));
+}
+
+/// Release `sel`: future pastes see no owner. Clearing an unowned
+/// selection is a no-op success; bad handles stay `Err`.
+fn cs_clear(handle: int, sel: string) -> Result<int, string> {
+    let idx: int = cs_selection(sel)?;
+    return cs_ok(toto_rt_x11_clipboard_clear(handle, idx));
+}
+
+fn cs_chunk() -> int {
+    return 4096;
+}
+
+/// Read `sel` and frame it as `DCLP` start/chunk/end messages with
+/// the given id and sequence number, ready for `sess_send_packet`.
+/// Empty selections still send start(0) plus end so the peer can
+/// clear its side.
+fn cs_export(handle: int, sel: string, id: int, seq: int) -> Result<Array<Array<int>>, string> {
+    let data: Array<int> = cs_read(handle, sel)?;
+    let mut out: Array<Array<int>> = [];
+    push(out, clip_enc_start(id, seq, len(data))?);
+    let mut off: int = 0;
+    while off < len(data) {
+        let mut n: int = cs_chunk();
+        if off + n > len(data) {
+            n = len(data) - off;
+        } else {
+        }
+        push(out, clip_enc_chunk(id, seq, bytes_slice(data, off, off + n))?);
+        off = off + n;
+    }
+    push(out, clip_enc_end(id, seq)?);
+    return Ok(out);
+}
+
+/// Publish a reassembled clipboard buffer to `sel` (validates
+/// UTF-8 first, like every other clipboard ingress). Returns the
+/// byte length published.
+fn cs_import(handle: int, sel: string, buf: Array<int>) -> Result<int, string> {
+    clip_check_utf8(buf)?;
+    cs_write(handle, sel, buf)?;
+    return Ok(len(buf));
+}

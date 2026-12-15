@@ -1,0 +1,82 @@
+import "../lib/console.gzv";
+
+/// Parser and reader contracts need no terminal: the key table is
+/// pure logic, and the byte-level `read_bytes` edges (`0` and
+/// negative counts) never touch the tty. Raw mode itself is only
+/// exercised live (a non-terminal refuses, which pins nothing
+/// portable), so committed tests stay green everywhere.
+fn check(cond: bool, msg: string) -> Result<bool, string> {
+    if cond {
+        return Ok(true);
+    } else {
+        return Err(msg);
+    }
+}
+
+fn t_bytes() -> Result<bool, string> {
+    check(con_key_byte(97).kind == "char" && con_key_byte(97).code == 97, "char")?;
+    check(con_key_byte(13).kind == "enter", "enter")?;
+    check(con_key_byte(9).kind == "tab", "tab")?;
+    check(con_key_byte(127).kind == "backspace", "del")?;
+    check(con_key_byte(8).kind == "backspace", "bs")?;
+    check(con_key_byte(27).kind == "esc", "esc byte")?;
+    check(con_key_byte(3).kind == "char" && con_key_byte(3).code == 3, "ctrl-c is a byte")?;
+    return Ok(true);
+}
+
+fn t_parse() -> Result<bool, string> {
+    check(con_parse([]).kind == "empty", "empty")?;
+    check(con_parse([113]).kind == "char", "lone char")?;
+    check(con_parse([27]).kind == "esc", "lone esc")?;
+    check(con_parse([27, 91, 65]).kind == "up", "up")?;
+    check(con_parse([27, 91, 66]).kind == "down", "down")?;
+    check(con_parse([27, 91, 67]).kind == "right", "right")?;
+    check(con_parse([27, 91, 68]).kind == "left", "left")?;
+    check(con_parse([27, 91, 72]).kind == "home", "home")?;
+    check(con_parse([27, 91, 70]).kind == "end", "end")?;
+    check(con_parse([27, 91, 51, 126]).kind == "delete", "delete")?;
+    check(con_parse([27, 91, 49, 59, 53, 65]).kind == "up", "csi params ignored")?;
+    check(con_parse([27, 79, 80]).kind == "f1", "f1 legacy")?;
+    check(con_parse([27, 79, 81]).kind == "f2", "f2 legacy")?;
+    check(con_parse([27, 79, 82]).kind == "f3", "f3 legacy")?;
+    check(con_parse([27, 79, 83]).kind == "f4", "f4 legacy")?;
+    check(con_parse([27, 91]).kind == "unknown", "truncated csi")?;
+    check(con_parse([27, 79]).kind == "unknown", "truncated legacy")?;
+    check(con_parse([27, 88]).kind == "unknown", "esc plus other")?;
+    check(con_parse([27, 91, 90]).kind == "unknown", "unlisted final")?;
+    return Ok(true);
+}
+
+fn t_read_edges() -> Result<bool, string> {
+    let zero: Array<int> = con_read(0)?;
+    check(len(zero) == 0, "zero count empty")?;
+    let bad: Result<Array<int>, string> = con_read(-1);
+    let want: Result<Array<int>, string> = Err("read_bytes: negative count");
+    check(bad == want, "negative loud")?;
+    return Ok(true);
+}
+
+fn main() -> int {
+    let want: Result<bool, string> = Ok(true);
+    let mut failures: int = 0;
+    let r0: Result<bool, string> = t_bytes();
+    if r0 != want {
+        println(r0);
+        failures = failures + 1;
+    }
+    let r1: Result<bool, string> = t_parse();
+    if r1 != want {
+        println(r1);
+        failures = failures + 1;
+    }
+    let r2: Result<bool, string> = t_read_edges();
+    if r2 != want {
+        println(r2);
+        failures = failures + 1;
+    }
+    if failures != 0 {
+        return 1;
+    }
+    println("console tests passed");
+    return 0;
+}

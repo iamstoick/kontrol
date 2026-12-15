@@ -1,0 +1,65 @@
+import "../lib/edge.gzv";
+
+/// Edge tests need no display: the direction table is pure logic
+/// and every query wrapper fails loudly on an unknown handle.
+/// Live pointer/size/count paths run against `:0` during
+/// development (see README); committed tests pin the contracts.
+fn check(cond: bool, msg: string) -> Result<bool, string> {
+    if cond {
+        return Ok(true);
+    } else {
+        return Err(msg);
+    }
+}
+
+fn t_dir() -> Result<bool, string> {
+    check(ed_dir(0, 100, 3000, 2160) == "left", "left edge")?;
+    check(ed_dir(2999, 100, 3000, 2160) == "right", "right edge")?;
+    check(ed_dir(100, 0, 3000, 2160) == "up", "top edge")?;
+    check(ed_dir(100, 2159, 3000, 2160) == "down", "bottom edge")?;
+    check(ed_dir(1500, 1000, 3000, 2160) == "", "idle inside")?;
+    check(ed_dir(1, 1, 3000, 2160) == "", "one pixel in")?;
+    check(ed_dir(0, 0, 3000, 2160) == "left", "corner horizontal first")?;
+    check(ed_dir(2999, 2159, 3000, 2160) == "right", "far corner horizontal first")?;
+    check(ed_dir_margin(5, 100, 3000, 2160, 8) == "left", "margin band")?;
+    check(ed_dir_margin(8, 100, 3000, 2160, 8) == "", "margin edge exclusive")?;
+    check(ed_dir_margin(100, 2155, 3000, 2160, 8) == "down", "margin bottom")?;
+    check(ed_dir_margin(1500, 1000, 3000, 2160, 8) == "", "margin idle")?;
+    return Ok(true);
+}
+
+fn t_failures() -> Result<bool, string> {
+    let ptr: Result<EdPoint, string> = ed_pointer(57005);
+    let want_ptr: Result<EdPoint, string> = Err("x11: unknown display handle 57005");
+    check(ptr == want_ptr, "pointer loud")?;
+    let size: Result<EdScreen, string> = ed_size(57005, 0);
+    let want_size: Result<EdScreen, string> = Err("x11: unknown display handle 57005");
+    check(size == want_size, "size loud")?;
+    let count: Result<Array<EdScreen>, string> = ed_screens(57005);
+    let want_count: Result<Array<EdScreen>, string> = Err("x11: unknown display handle 57005");
+    check(count == want_count, "screens loud")?;
+    let dir: Result<string, string> = ed_check(57005, -1);
+    let want_dir: Result<string, string> = Err("x11: unknown display handle 57005");
+    check(dir == want_dir, "check loud")?;
+    return Ok(true);
+}
+
+fn main() -> int {
+    let want: Result<bool, string> = Ok(true);
+    let mut failures: int = 0;
+    let r0: Result<bool, string> = t_dir();
+    if r0 != want {
+        println(r0);
+        failures = failures + 1;
+    }
+    let r1: Result<bool, string> = t_failures();
+    if r1 != want {
+        println(r1);
+        failures = failures + 1;
+    }
+    if failures != 0 {
+        return 1;
+    }
+    println("edge tests passed");
+    return 0;
+}

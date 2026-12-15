@@ -1,0 +1,61 @@
+import "../lib/clipsync.gzv";
+
+/// Selection validation and message framing need no display.
+/// Live read/write/clear round-trips run against `:0` during
+/// development (see README); committed tests pin the contracts.
+fn check(cond: bool, msg: string) -> Result<bool, string> {
+    if cond {
+        return Ok(true);
+    } else {
+        return Err(msg);
+    }
+}
+
+fn t_selection() -> Result<bool, string> {
+    check(cs_selection("primary")? == 0, "primary index")?;
+    check(cs_selection("clipboard")? == 1, "clipboard index")?;
+    let bad: Result<int, string> = cs_selection("secondary");
+    let want: Result<int, string> = Err("want \"primary\" or \"clipboard\"");
+    check(bad == want, "typo loud before any X call")?;
+    return Ok(true);
+}
+
+fn t_failures() -> Result<bool, string> {
+    let read: Result<Array<int>, string> = cs_read(57005, "clipboard");
+    let want_read: Result<Array<int>, string> = Err("x11: unknown display handle 57005");
+    check(read == want_read, "read loud")?;
+    let write: Result<int, string> = cs_write(57005, "clipboard", [104, 105]);
+    let want_write: Result<int, string> = Err("x11: unknown display handle 57005");
+    check(write == want_write, "write loud")?;
+    let clear: Result<int, string> = cs_clear(57005, "primary");
+    check(clear == want_write, "clear loud")?;
+    let export: Result<Array<Array<int>>, string> = cs_export(57005, "clipboard", 0, 1);
+    let want_export: Result<Array<Array<int>>, string> = Err("x11: unknown display handle 57005");
+    check(export == want_export, "export loud")?;
+    let put: Result<int, string> = cs_import(57005, "clipboard", [104, 105]);
+    check(put == want_write, "import loud")?;
+    let bad_utf8: Result<int, string> = cs_import(57005, "clipboard", [255]);
+    let want_utf8: Result<int, string> = Err("bad utf-8 at index 0");
+    check(bad_utf8 == want_utf8, "import validates before touching X")?;
+    return Ok(true);
+}
+
+fn main() -> int {
+    let want: Result<bool, string> = Ok(true);
+    let mut failures: int = 0;
+    let r0: Result<bool, string> = t_selection();
+    if r0 != want {
+        println(r0);
+        failures = failures + 1;
+    }
+    let r1: Result<bool, string> = t_failures();
+    if r1 != want {
+        println(r1);
+        failures = failures + 1;
+    }
+    if failures != 0 {
+        return 1;
+    }
+    println("clipsync tests passed");
+    return 0;
+}

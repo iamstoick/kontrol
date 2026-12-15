@@ -1,0 +1,181 @@
+import "gzv.std/io.gzv";
+
+import "gzv.std/bytes.gzv";
+
+/// Interactive stdin in pure Toto: raw mode plus byte reads plus an
+/// escape-sequence parser. The pair the runtime documents —
+/// `term_make_raw` then `read_bytes` — turns keypresses (including
+/// arrows, Home/End, F1-F4) into `ConKey` values with no host code.
+///
+/// Discipline: `con_begin` returns an opaque settings blob; every
+/// path out (including `Err`) must `con_end` the blob back, or the
+/// user's terminal stays raw. `con_read_key` never restores for
+/// you — wrap it: begin, loop keys, end.
+struct ConKey { kind: string, code: int }
+
+/// Raw mode on fd 0 (no echo, no line buffering, no signals).
+/// Fails on non-terminals (`Err` carries the `errno` text).
+fn con_begin() -> Result<Array<int>, string> {
+    return term_make_raw(0);
+}
+
+/// Restore settings captured by `con_begin`.
+fn con_end(saved: Array<int>) -> Result<int, string> {
+    return term_restore(0, saved);
+}
+
+/// Up to `n` raw bytes from fd 0. `Ok([])` is EOF.
+fn con_read(n: int) -> Result<Array<int>, string> {
+    return read_bytes(0, n);
+}
+
+/// One plain byte as a key: Enter, Tab, Backspace, Esc, else
+/// `"char"` carrying the byte.
+fn con_key_byte(b: int) -> ConKey {
+    if b == 13 {
+        return ConKey { kind: "enter", code: 13 };
+    } else {
+    }
+    if b == 9 {
+        return ConKey { kind: "tab", code: 9 };
+    } else {
+    }
+    if b == 127 || b == 8 {
+        return ConKey { kind: "backspace", code: b };
+    } else {
+    }
+    if b == 27 {
+        return ConKey { kind: "esc", code: 27 };
+    } else {
+    }
+    return ConKey { kind: "char", code: b };
+}
+
+/// Map one CSI tail (bytes after `ESC [`, or after `ESC O`) to a
+/// key. Parameters are accepted and ignored (`ESC[1;5A` is still
+/// `"up"`): the final byte decides. Anything unlisted is
+/// `"unknown"`.
+fn con_csi(tail: Array<int>, legacy: bool) -> ConKey {
+    if len(tail) == 0 {
+        return ConKey { kind: "unknown", code: 0 };
+    }
+    if legacy {
+        if tail[0] == 80 {
+            return ConKey { kind: "f1", code: 0 };
+        } else {
+        }
+        if tail[0] == 81 {
+            return ConKey { kind: "f2", code: 0 };
+        } else {
+        }
+        if tail[0] == 82 {
+            return ConKey { kind: "f3", code: 0 };
+        } else {
+        }
+        if tail[0] == 83 {
+            return ConKey { kind: "f4", code: 0 };
+        } else {
+        }
+        return ConKey { kind: "unknown", code: 0 };
+    }
+    let last: int = tail[len(tail) - 1];
+    if last == 65 {
+        return ConKey { kind: "up", code: 0 };
+    } else {
+    }
+    if last == 66 {
+        return ConKey { kind: "down", code: 0 };
+    } else {
+    }
+    if last == 67 {
+        return ConKey { kind: "right", code: 0 };
+    } else {
+    }
+    if last == 68 {
+        return ConKey { kind: "left", code: 0 };
+    } else {
+    }
+    if last == 72 {
+        return ConKey { kind: "home", code: 0 };
+    } else {
+    }
+    if last == 70 {
+        return ConKey { kind: "end", code: 0 };
+    } else {
+    }
+    if last == 126 {
+        if len(tail) >= 2 && tail[0] == 51 {
+            return ConKey { kind: "delete", code: 127 };
+        } else {
+        }
+        return ConKey { kind: "unknown", code: 0 };
+    } else {
+    }
+    return ConKey { kind: "unknown", code: 0 };
+}
+
+/// Parse one keypress worth of raw bytes: a lone byte, a lone
+/// `ESC`, or an `ESC [` / `ESC O` sequence. A leading `ESC`
+/// followed by anything else is `"unknown"` (no Alt-chords: the
+/// byte after `ESC` arrives in the same read on every terminal
+/// that sends Alt as `ESC` + byte, and guessing splits real
+/// `ESC` presses from chords).
+fn con_parse(data: Array<int>) -> ConKey {
+    if len(data) == 0 {
+        return ConKey { kind: "empty", code: 0 };
+    }
+    if data[0] != 27 {
+        return con_key_byte(data[0]);
+    }
+    if len(data) == 1 {
+        return ConKey { kind: "esc", code: 27 };
+    }
+    if data[1] == 91 {
+        return con_csi(bytes_slice(data, 2, len(data)), false);
+    }
+    if data[1] == 79 {
+        return con_csi(bytes_slice(data, 2, len(data)), true);
+    }
+    return ConKey { kind: "unknown", code: 0 };
+}
+
+/// Read one keypress from fd 0: a lone byte, or a full `ESC [` /
+/// `ESC O` sequence. Blocks until the first byte arrives; `Ok`
+/// with kind `"eof"` on EOF. Continuation bytes are already in
+/// flight after `ESC`, so the follow-up reads return at once —
+/// except a lone `ESC` with nothing after it, which waits for the
+/// next keypress (this console has no timer: quit with `q`, not
+/// `ESC`).
+fn con_read_key() -> Result<ConKey, string> {
+    let first: Array<int> = read_bytes(0, 1)?;
+    if len(first) == 0 {
+        return Ok(ConKey { kind: "eof", code: 0 });
+    }
+    if first[0] != 27 {
+        return Ok(con_key_byte(first[0]));
+    }
+    let second: Array<int> = read_bytes(0, 1)?;
+    if len(second) == 0 {
+        return Ok(con_parse(first));
+    }
+    if second[0] != 91 && second[0] != 79 {
+        return Ok(con_parse(bytes_concat(first, second)));
+    }
+    let mut seq: Array<int> = bytes_concat(first, second);
+    let mut i: int = 0;
+    let mut done: bool = false;
+    while i < 6 && !done {
+        let more: Array<int> = read_bytes(0, 1)?;
+        if len(more) == 0 {
+            done = true;
+        } else {
+            seq = bytes_concat(seq, more);
+            if more[0] >= 64 && more[0] <= 126 {
+                done = true;
+            } else {
+            }
+        }
+        i = i + 1;
+    }
+    return Ok(con_parse(seq));
+}

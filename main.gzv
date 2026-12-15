@@ -8,6 +8,12 @@ import "lib/session.gzv";
 
 import "lib/platform.gzv";
 
+import "lib/edge.gzv";
+
+import "lib/console.gzv";
+
+import "lib/x11capture.gzv";
+
 import "gzv.std/net.gzv";
 
 fn demo_config() -> Result<CfgConfig, string> {
@@ -25,6 +31,16 @@ fn demo_self_check() -> Result<string, string> {
     let mv: MouseMoveEv = proto_dec_mouse_move(back, "DMMV")?;
     if mv.x != 100 || mv.y != 200 {
         return Err("self-check mouse move mismatch");
+    }
+    if ed_dir(0, 100, 3000, 2160) != "left" || ed_dir(2999, 100, 3000, 2160) != "right" || ed_dir(1500, 1000, 3000, 2160) != "" {
+        return Err("self-check edge mismatch");
+    }
+    let cap: PlatEvent = xc_decode([1, 38, 1, 0, 0])?;
+    if cap.kind != "key-down" || cap.key != 38 {
+        return Err("self-check capture mismatch");
+    }
+    if con_parse([27, 91, 65]).kind != "up" || con_parse([113]).kind != "char" {
+        return Err("self-check console mismatch");
     }
     return Ok("PROTO-OK");
 }

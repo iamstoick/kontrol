@@ -1,28 +1,18 @@
 import "gzv.std/bytes.gzv";
 
+import "gzv.std/ffi.gzv";
+
 /// Pure-Toto X11 input injection over the runtime's `toto_rt_x11_*`
-/// entry points (XTEST). This covers the inject half of the adapter
-/// seam on X11/Xwayland with no host daemon: open a display, gate on
-/// XTEST, replay key/button/motion/wheel events, close.
-///
-/// Capture is NOT here — the runtime exposes no capture APIs, so
-/// polling local input stays in `host/adapter`. Native Wayland has
-/// no X server, so this path refuses there; that is loud, not
-/// silent.
+/// entry points (XTEST), called through `gzv.std/ffi` — user
+/// modules must not redeclare them (`E0311`). This covers the
+/// inject half of the adapter seam on X11/Xwayland with no host
+/// daemon: open a display, gate on XTEST, replay key/button/motion/
+/// wheel events, close.
 ///
 /// Handles are small integers owned by the runtime handle table
 /// (never raw pointers). Every fake event flushes before return.
-unsafe extern "C" {
-    fn toto_rt_x11_open(display: *c_char) -> c_int;
-    fn toto_rt_x11_close(handle: c_int) -> c_int;
-    fn toto_rt_x11_has_xtest(handle: c_int) -> c_int;
-    fn toto_rt_x11_fake_key(handle: c_int, keycode: c_int, press: c_int) -> c_int;
-    fn toto_rt_x11_fake_button(handle: c_int, button: c_int, press: c_int) -> c_int;
-    fn toto_rt_x11_fake_motion(handle: c_int, screen: c_int, x: c_int, y: c_int) -> c_int;
-    fn toto_rt_x11_keysym_to_keycode(handle: c_int, keysym: c_long) -> c_int;
-    fn toto_rt_x11_last_error() -> string;
-}
-
+/// Native Wayland has no X server, so this path refuses there;
+/// that is loud, not silent.
 fn xi_last_error() -> string {
     return toto_rt_x11_last_error();
 }

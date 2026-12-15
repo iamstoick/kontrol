@@ -1,0 +1,93 @@
+import "x11inject.gzv";
+
+import "gzv.std/ffi.gzv";
+
+/// Screen-edge detection in pure Toto: where the pointer is, how
+/// big each screen is, and which edge (if any) it touches. The edge
+/// direction feeds `sess_route(cfg, current, dir)` — `""` means the
+/// pointer is idle inside the screen, and `sess_route` keeps the
+/// current screen for `""`, so callers can route unconditionally.
+///
+/// Multi-screen notes: screens enumerate `0..n` and negative means
+/// the default screen. X11 screens are separate roots (not one
+/// desktop), so check each and take the first non-`""` direction.
+struct EdScreen { index: int, w: int, h: int }
+
+struct EdPoint { x: int, y: int }
+
+fn ed_last_error() -> string {
+    return toto_rt_x11_last_error();
+}
+
+/// Pointer position in root-window coordinates.
+fn ed_pointer(handle: int) -> Result<EdPoint, string> {
+    let pos: Array<int> = toto_rt_x11_query_pointer(handle);
+    if len(pos) != 2 {
+        return Err(ed_last_error());
+    } else {
+    }
+    return Ok(EdPoint { x: pos[0], y: pos[1] });
+}
+
+/// Size of one screen (negative selects the default screen).
+fn ed_size(handle: int, screen: int) -> Result<EdScreen, string> {
+    let size: Array<int> = toto_rt_x11_screen_size(handle, screen);
+    if len(size) != 2 {
+        return Err(ed_last_error());
+    } else {
+    }
+    return Ok(EdScreen { index: screen, w: size[0], h: size[1] });
+}
+
+/// Every screen on this display (`0..n`).
+fn ed_screens(handle: int) -> Result<Array<EdScreen>, string> {
+    let n: int = toto_rt_x11_screen_count(handle);
+    if n < 0 {
+        return Err(ed_last_error());
+    } else {
+    }
+    let mut out: Array<EdScreen> = [];
+    let mut i: int = 0;
+    while i < n {
+        push(out, ed_size(handle, i)?);
+        i = i + 1;
+    }
+    return Ok(out);
+}
+
+/// Which edge (`x`, `y`) touches on a `w` by `h` screen:
+/// `"left"`, `"right"`, `"up"`, `"down"`, or `""` when idle inside.
+/// Corners report the horizontal edge first.
+fn ed_dir(x: int, y: int, w: int, h: int) -> string {
+    return ed_dir_margin(x, y, w, h, 1);
+}
+
+/// `ed_dir` with an explicit edge band `m` (pixels): the pointer
+/// counts as touching when it is within `m` of the border.
+fn ed_dir_margin(x: int, y: int, w: int, h: int, m: int) -> string {
+    if x < m {
+        return "left";
+    } else {
+    }
+    if x >= w - m {
+        return "right";
+    } else {
+    }
+    if y < m {
+        return "up";
+    } else {
+    }
+    if y >= h - m {
+        return "down";
+    } else {
+    }
+    return "";
+}
+
+/// Pointer plus screen size plus edge in one call: the direction to
+/// route toward, or `""` when the pointer is idle inside.
+fn ed_check(handle: int, screen: int) -> Result<string, string> {
+    let p: EdPoint = ed_pointer(handle)?;
+    let s: EdScreen = ed_size(handle, screen)?;
+    return Ok(ed_dir(p.x, p.y, s.w, s.h));
+}

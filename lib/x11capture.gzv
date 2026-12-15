@@ -1,0 +1,159 @@
+import "x11inject.gzv";
+
+import "gzv.std/ffi.gzv";
+
+import "platform.gzv";
+
+/// Raw input capture in pure Toto: XInput2 key, button, and motion
+/// events with modifier mask, decoded into `PlatEvent`s. This
+/// replaces the `host/adapter` poll loop on X11 — no daemon, no
+/// `XQueryPointer`/`XQueryKeymap` sampling, events arrive as they
+/// happen instead of when the poll notices.
+///
+/// Session discipline: one capture session per display; a second
+/// start is `Err`, and stopping joins the pump thread. Call
+/// `xc_next` again after a lapsed budget (`Ok([])`).
+///
+/// Trust: capture observes every keystroke as the user, and
+/// `platform` replays them as peer input. Same-trust-as-running
+/// applies (see README Security).
+fn xc_ok(rc: int) -> Result<int, string> {
+    if rc < 0 {
+        return Err(toto_rt_x11_last_error());
+    } else {
+    }
+    return Ok(0);
+}
+
+/// Start capturing raw input on this display (XInput2 key, button,
+/// and motion events). One session per display: a second start is
+/// `Err`.
+fn xc_start(handle: int) -> Result<int, string> {
+    return xc_ok(toto_rt_x11_capture_start(handle));
+}
+
+/// Next captured frame, waiting up to `timeout_ms` (0 polls, past
+/// 60000 is `Err`). Frames are `[kind, code, press, mask, 0]`:
+/// kind 1 = key (code = keycode), 2 = button (code = button),
+/// 3 = motion (code = x, press = y). No session, or a dead
+/// display, is `Err`. A lapsed budget is `Ok([])` — call again.
+fn xc_next(handle: int, timeout_ms: int) -> Result<Array<int>, string> {
+    let frame: Array<int> = toto_rt_x11_capture_next(handle, timeout_ms);
+    let e: string = toto_rt_x11_last_error();
+    if len(frame) == 0 && e != "" {
+        return Err(e);
+    } else {
+    }
+    return Ok(frame);
+}
+
+/// Stop the capture session. Unknown handles and idle displays
+/// stay `Err`; the pump thread is joined, not orphaned.
+fn xc_stop(handle: int) -> Result<int, string> {
+    return xc_ok(toto_rt_x11_capture_stop(handle));
+}
+
+/// X modifier/button mask to Barrier modifier bits, mirroring the
+/// `host/adapter` daemon exactly: Shift 0x0001, Control 0x0002,
+/// Alt (Mod1) 0x0004, Super (Mod4) 0x0010, CapsLock 0x1000.
+/// XTEST-injected events report mask 0 in this environment (the
+/// fakes carry no latch state); real devices report live bits.
+fn xc_barrier_mask(xmask: int) -> int {
+    let mut m: int = 0;
+    if xmask % 2 == 1 {
+        m = m + 1;
+    } else {
+    }
+    if xmask / 2 % 2 == 1 {
+        m = m + 4096;
+    } else {
+    }
+    if xmask / 4 % 2 == 1 {
+        m = m + 2;
+    } else {
+    }
+    if xmask / 8 % 2 == 1 {
+        m = m + 4;
+    } else {
+    }
+    if xmask / 64 % 2 == 1 {
+        m = m + 16;
+    } else {
+    }
+    return m;
+}
+
+/// Frame kind to its name: 1 key, 2 button, 3 motion, else
+/// `"unknown"`.
+fn xc_kind_name(kind: int) -> string {
+    if kind == 1 {
+        return "key";
+    } else {
+    }
+    if kind == 2 {
+        return "button";
+    } else {
+    }
+    if kind == 3 {
+        return "motion";
+    } else {
+    }
+    return "unknown";
+}
+
+/// Decode one captured frame into a `PlatEvent`: keys and buttons
+/// are down when `press` is nonzero, motion carries absolute
+/// (`x`, `y`). Masks ride the Barrier bits from
+/// `xc_barrier_mask`; motion keeps mask 0 (the `DMMV` wire shape
+/// carries no mask, same as the daemon). Lapsed budgets (`[]`)
+/// and bad lengths are loud `Err`s, never silent drops.
+fn xc_decode(frame: Array<int>) -> Result<PlatEvent, string> {
+    if len(frame) == 0 {
+        return Err("capture idle: no frame (call again)");
+    } else {
+    }
+    if len(frame) != 5 {
+        return Err("bad capture frame length");
+    }
+    let kind: int = frame[0];
+    let code: int = frame[1];
+    let press: int = frame[2];
+    let mask: int = xc_barrier_mask(frame[3]);
+    if kind == 1 {
+        let mut k2: string = "key-up";
+        if press != 0 {
+            k2 = "key-down";
+        } else {
+        }
+        let ev: PlatEvent = PlatEvent { kind: k2, key: code, mask: mask, button: 0, x: 0, y: 0, text: "" };
+        return Ok(ev);
+    }
+    if kind == 2 {
+        let mut k2: string = "button-up";
+        if press != 0 {
+            k2 = "button-down";
+        } else {
+        }
+        let ev: PlatEvent = PlatEvent { kind: k2, key: 0, mask: mask, button: code, x: 0, y: 0, text: "" };
+        return Ok(ev);
+    }
+    if kind == 3 {
+        let ev: PlatEvent = PlatEvent { kind: "mouse-move", key: 0, mask: 0, button: 0, x: code, y: press, text: "" };
+        return Ok(ev);
+    }
+    return Err("unknown capture kind: " + to_string(kind));
+}
+
+/// One poll step: `xc_next` decoded, with a lapsed budget surfaced
+/// as a `"idle"` event (mask/key/button/x/y all zero) so dispatch
+/// loops never mistake silence for input — and never `xi_emit` an
+/// `"idle"` event (`xi_emit` rejects it loudly).
+fn xc_poll(handle: int, timeout_ms: int) -> Result<PlatEvent, string> {
+    let frame: Array<int> = xc_next(handle, timeout_ms)?;
+    if len(frame) == 0 {
+        let idle: PlatEvent = PlatEvent { kind: "idle", key: 0, mask: 0, button: 0, x: 0, y: 0, text: "" };
+        return Ok(idle);
+    } else {
+    }
+    return xc_decode(frame);
+}
